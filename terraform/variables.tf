@@ -36,6 +36,17 @@ variable "github_repo" {
   default     = "thevermaom/eks-shop-lab"
 }
 
+variable "github_oidc_subject_prefix" {
+  description = <<-EOT
+    How GitHub names this repo in its OIDC token ("sub" claim), before ":ref:...".
+    This repo uses GitHub's immutable subject format, owner@<owner id>/repo@<repo id>, so a deleted
+    and re-created repo with the same name can't take over the role. Look it up with:
+      gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+  EOT
+  type        = string
+  default     = "repo:thevermaom@125112323/eks-shop-lab@1492616705"
+}
+
 variable "notification_email" {
   description = "Email that receives order notifications from SNS. Personal, so it goes in terraform.tfvars (gitignored), not here."
   type        = string

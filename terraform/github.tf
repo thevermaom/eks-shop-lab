@@ -28,10 +28,12 @@ data "aws_iam_policy_document" "github_trust" {
       values   = ["sts.amazonaws.com"]
     }
     # Only workflows running on this repo's main branch. A fork, another repo or a feature branch gets nothing.
+    # The subject uses GitHub's immutable format (owner and repo IDs, see variables.tf), which is
+    # what this repo's tokens carry; the plain name form would be refused.
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:ref:refs/heads/main"]
+      values   = ["${var.github_oidc_subject_prefix}:ref:refs/heads/main"]
     }
   }
 }
