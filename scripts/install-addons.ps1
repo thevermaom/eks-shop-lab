@@ -33,7 +33,8 @@ Invoke-Native 'helm repo add' {
     helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/ --force-update
     helm repo add stakater https://stakater.github.io/stakater-charts --force-update
 }
-Invoke-Native 'helm repo update' { helm repo update }
+# Only these four: other repos on the machine (e.g. an old istio one) must not break the install
+Invoke-Native 'helm repo update' { helm repo update external-secrets eks external-dns stakater }
 
 Write-Host "`n== 1/4 External Secrets" -ForegroundColor Cyan
 Invoke-Native 'external-secrets' {
