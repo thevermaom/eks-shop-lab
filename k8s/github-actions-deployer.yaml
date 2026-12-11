@@ -1,0 +1,29 @@
+# Lets the GitHub Actions deploy job (.github/workflows/build-images.yml) run `helm upgrade shop`.
+#
+#   role shop-lab-github-actions ─(EKS access entry, terraform/eks.tf)─→ Kubernetes group github-actions-deployers
+#                                                                         │ bound here to
+#                                                                         ▼
+#                                                          ClusterRole "edit" (built into Kubernetes)
+#
+# Why the Kubernetes "edit" role and not the EKS access policy AmazonEKSEditPolicy: the EKS policy is
+# AWS's own fixed list of permissions. It ignores rules that add-ons add to "edit", so it can't read the
+# chart's ClusterSecretStore and the upgrade fails. The real "edit" role includes External Secrets'
+# rules (its ClusterRoles external-secrets-view/-edit carry the aggregate-to-edit label).
+#
+# "edit" can change workloads, Services, ConfigMaps, Secrets (where Helm keeps its releases), Ingresses
+# and External Secrets objects. It can NOT change RBAC, nodes or namespaces: not cluster admin.
+#
+# Applied by scripts/install-addons.ps1 (step 5). By hand: kubectl apply -f k8s/github-actions-deployer.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: github-actions-deployers
+subjects:
+  # The group name must match kubernetes_groups in terraform/eks.tf.
+  - kind: Group
+    name: github-actions-deployers
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: ClusterRole
+  name: edit
+  apiGroup: rbac.authorization.k8s.io

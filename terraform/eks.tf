@@ -36,20 +36,13 @@ module "eks" {
   enable_cluster_creator_admin_permissions = true
 
   # The GitHub Actions role (github.tf) may run `helm upgrade` for the deploy job.
+  # The access entry only puts the role in a Kubernetes group. What that group may do is set by
+  # k8s/github-actions-deployer.yaml, which binds it to Kubernetes' own "edit" ClusterRole. (The
+  # AmazonEKSEditPolicy access policy was tried first: it can't read the chart's ClusterSecretStore.)
   access_entries = {
     github_actions = {
-      principal_arn = aws_iam_role.github_actions.arn
-      policy_associations = {
-        # "Edit" = the Kubernetes edit ClusterRole: create/change Deployments, Services, ConfigMaps, Secrets
-        # (where Helm keeps its release records), Ingresses and, through External Secrets' aggregated
-        # rules, ExternalSecrets/ClusterSecretStores. It can NOT change RBAC, nodes or namespaces, so it is
-        # not cluster admin. Scope is "cluster", not "namespace": the chart has a ClusterSecretStore, which
-        # lives outside any namespace.
-        edit = {
-          policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
-          access_scope = { type = "cluster" }
-        }
-      }
+      principal_arn     = aws_iam_role.github_actions.arn
+      kubernetes_groups = ["github-actions-deployers"]
     }
   }
 

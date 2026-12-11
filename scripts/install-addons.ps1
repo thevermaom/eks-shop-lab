@@ -5,6 +5,7 @@
     2. AWS LB Controller     builds the ALB from the Ingress
     3. ExternalDNS           writes shop.omverma.trade into Cloudflare (waits for its token Secret)
     4. Reloader              restarts pods when their Secrets change
+    5. Deployer RBAC         lets the GitHub Actions deploy job run helm upgrade (k8s/github-actions-deployer.yaml)
 
     .\scripts\install-addons.ps1
 
@@ -45,14 +46,14 @@ Invoke-Native 'helm repo add' {
 Invoke-Native 'helm repo update' { helm repo update external-secrets eks external-dns stakater }
 
 # 1. External Secrets Operator, pinned to version 2.15.0, in its own namespace. --wait = until its pods are ready.
-Write-Host "`n== 1/4 External Secrets" -ForegroundColor Cyan
+Write-Host "`n== 1/5 External Secrets" -ForegroundColor Cyan
 Invoke-Native 'external-secrets' {
     helm upgrade --install external-secrets external-secrets/external-secrets --version 2.15.0 `
         -n external-secrets --create-namespace -f "$addons/external-secrets.yaml" --wait
 }
 
 # 2. AWS Load Balancer Controller in kube-system. It needs the cluster name and VPC ID.
-Write-Host "`n== 2/4 AWS Load Balancer Controller" -ForegroundColor Cyan
+Write-Host "`n== 2/5 AWS Load Balancer Controller" -ForegroundColor Cyan
 Invoke-Native 'aws-load-balancer-controller' {
     helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller --version 3.7.1 `
         -n kube-system -f "$addons/aws-load-balancer-controller.yaml" `
@@ -60,7 +61,7 @@ Invoke-Native 'aws-load-balancer-controller' {
 }
 
 # 3. ExternalDNS for Cloudflare.
-Write-Host "`n== 3/4 ExternalDNS (pod waits until the shop chart syncs its Cloudflare token)" -ForegroundColor Cyan
+Write-Host "`n== 3/5 ExternalDNS (pod waits until the shop chart syncs its Cloudflare token)" -ForegroundColor Cyan
 Invoke-Native 'external-dns' {
     # No --wait: its Secret only appears after `helm install shop` creates the ExternalSecret.
     helm upgrade --install external-dns external-dns/external-dns --version 1.24.0 `
@@ -68,10 +69,14 @@ Invoke-Native 'external-dns' {
 }
 
 # 4. Reloader (default settings are fine, so no values file).
-Write-Host "`n== 4/4 Reloader" -ForegroundColor Cyan
+Write-Host "`n== 4/5 Reloader" -ForegroundColor Cyan
 Invoke-Native 'reloader' {
     helm upgrade --install reloader stakater/reloader --version 2.2.21 -n reloader --create-namespace --wait
 }
+
+# 5. Kubernetes permissions for the GitHub Actions deploy job (group from terraform/eks.tf → ClusterRole edit).
+Write-Host "`n== 5/5 GitHub Actions deployer permissions" -ForegroundColor Cyan
+Invoke-Native 'github-actions-deployer' { kubectl apply -f (Join-Path $root 'k8s/github-actions-deployer.yaml') }
 
 # Show everything Helm has installed, in all namespaces.
 Write-Host "`nAdd-ons installed:" -ForegroundColor Green
