@@ -3,6 +3,8 @@
 
     .\scripts\set-secrets.ps1              # asks for Razorpay key id + secret and the Cloudflare token
     .\scripts\set-secrets.ps1 -Only razorpay
+    .\scripts\set-secrets.ps1 -MockRazorpay   # no Razorpay account: store a generated signing secret
+                                              # for the simulated gateway (helm value paymentMode: mock)
 
   Why a script: the values are typed at a hidden prompt, so they never appear in PowerShell history,
   in this repo, or in Terraform state. They go to AWS through a temp file (not the command line,
@@ -15,6 +17,7 @@
 param(
     [ValidateSet('all', 'razorpay', 'cloudflare')]
     [string]$Only = 'all',
+    [switch]$MockRazorpay,
     [string]$Region = 'ap-south-1'
 )
 $ErrorActionPreference = 'Stop'
@@ -38,7 +41,17 @@ function Set-SecretValue([string]$Name, [hashtable]$Value) {
     finally { Remove-Item $tmp -Force }
 }
 
-if ($Only -in 'all', 'razorpay') {
+if ($MockRazorpay) {
+    # Random 32-byte signing secret for the simulated gateway. Nobody needs to see it: the order pod
+    # both signs (mock-pay) and verifies with it. Only Cloudflare still needs a real value.
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $secret = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+    Set-SecretValue 'shop/razorpay' @{ key_id = 'mock_simulated_gateway'; key_secret = $secret }
+    if ($Only -eq 'all') { $Only = 'cloudflare' }
+}
+
+if ($Only -in 'all', 'razorpay' -and -not $MockRazorpay) {
     $keyId = Read-Host -Prompt 'Razorpay TEST key id (starts with rzp_test_)'
     if ($keyId -notlike 'rzp_test_*') { throw 'That is not a test key id. This lab only uses Razorpay Test Mode.' }
     $keySecret = Read-Secret 'Razorpay TEST key secret (hidden)'

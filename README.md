@@ -1,8 +1,17 @@
 # Shop lab: Cart and Order services on AWS EKS
 
 Two Flask services on EKS behind one HTTPS ALB at **https://shop.omverma.trade**, backed by Redis, RDS,
-SQS, SNS, S3 and Razorpay Test Mode. Secrets live in AWS Secrets Manager and reach pods through
-External Secrets; pods get AWS permissions through EKS Pod Identity. No credentials in this repo.
+SQS, SNS and S3. Secrets live in AWS Secrets Manager and reach pods through External Secrets; pods get
+AWS permissions through EKS Pod Identity. No credentials in this repo.
+
+> **Payments are simulated in this deployment.** Razorpay would not issue Test Mode API keys without
+> business KYC (a business PAN), so the order service runs with `paymentMode: mock`: a built-in
+> gateway stands in for Razorpay Checkout. Everything around it is the real flow: the order is
+> created PENDING in RDS, the simulated payment is signed exactly as Razorpay signs one
+> (HMAC-SHA256 of `order_id|payment_id` with a key secret held in Secrets Manager), `/verify` checks
+> that signature (and refuses a tampered one) before setting PAID and publishing to SQS. The real
+> Razorpay integration is in the code: with test keys, run `set-secrets.ps1 -Only razorpay` and
+> deploy with `--set paymentMode=""`.
 
 Interactive walkthrough of every request flow: [docs/workflow.html](docs/workflow.html).
 
@@ -15,7 +24,7 @@ ALB (public subnets, HTTPS with ACM *.omverma.trade, HTTP→HTTPS redirect)
   │                              ├─→ RDS PostgreSQL (source of truth)     no internet route
   │                              └─→ http://order-service.shop.svc.cluster.local/order
   └─ /order ────→ order pods ×2 ─┬─→ RDS (orders: PENDING → PAID)
-                                 ├─→ Razorpay API (test mode)
+                                 ├─→ payment gateway (simulated; Razorpay API with test keys)
                                  ├─→ S3 private bucket (order documents)
                                  └─→ SQS order-events ─→ order-worker ─→ SNS ─→ email
                                           └─ after 3 failures → DLQ
@@ -50,7 +59,7 @@ ALB (public subnets, HTTPS with ACM *.omverma.trade, HTTP→HTTPS redirect)
 ## Prerequisites
 
 - AWS CLI v2 (logged in), Terraform ≥ 1.6, kubectl, Helm 3, GitHub CLI (`gh`). **No Docker needed**: images are built by GitHub Actions
-- Razorpay account in **Test Mode** with a test key id + secret
+- Optional: Razorpay **Test Mode** key id + secret. Without them the simulated gateway is used (see the note at the top)
 - Cloudflare API token with **Edit zone DNS** on `omverma.trade`
 - An email inbox for order notifications
 
@@ -102,7 +111,8 @@ Then click **Confirm subscription** in the email from AWS Notifications.
 
 ```powershell
 cd A:\Resume\application
-.\scripts\set-secrets.ps1       # hidden prompts: Razorpay test key id + secret, Cloudflare token
+.\scripts\set-secrets.ps1 -MockRazorpay   # generated signing secret for the simulated gateway + hidden prompt for the Cloudflare token
+# with real Razorpay test keys instead:  .\scripts\set-secrets.ps1   (prompts for key id, secret and token)
 ```
 
 ### 3. Cluster add-ons
@@ -161,7 +171,7 @@ curl.exe -s https://shop.omverma.trade/api/cart/u1
 | Scene | Shows |
 |---|---|
 | 1 | Add an item; `source: redis`; delete the key; `source: rds`; next read cached again |
-| 2 | Checkout → Razorpay test payment → the same order ID in RDS, order logs, worker logs (SQS → SNS) and the email |
+| 2 | Checkout → a tampered payment is refused → simulated payment with a valid signature → the same order ID in RDS, order logs, worker logs (SQS → SNS) and the email |
 | 3 | Upload a document to private S3, fetch it by order ID with a presigned URL; unsigned access is 403 |
 | 4 | Delete a cart pod while calling the service every second; the Deployment replaces it, requests keep returning 200 |
 

@@ -22,18 +22,48 @@
   <div class="card">
     <div class="amt">₹{{ "%.2f"|format(o.amount_paise / 100) }}</div>
     <p>Status: <span id="status">{{ o.status }}</span></p>
-    {% if o.status == 'PENDING' and not offline %}
+    {% if o.status == 'PENDING' and mock %}
+      <div id="paybox">
+        <button id="pay" type="button">Pay (simulated)</button>
+        <button id="tamper" type="button" style="background:#fff;color:#06222e;border:1px solid #a9cfdc">Send a tampered payment</button>
+      </div>
+    {% elif o.status == 'PENDING' and not offline %}
       <button id="pay" type="button">Pay with Razorpay (Test Mode)</button>
     {% endif %}
   </div>
-  {% if offline %}
+  {% if mock %}
+    <p class="note"><b>Simulated payment gateway.</b> Razorpay is not called: it wouldn't issue test keys without business KYC.
+    The simulator signs the payment exactly like Razorpay (HMAC-SHA256 of order id | payment id), and the server checks that
+    signature before marking the order PAID. "Tampered" sends a wrong signature to show it being refused.</p>
+  {% elif offline %}
     <p class="note">Local offline mode: Razorpay is not called. Use real test keys in .env to see the checkout.</p>
   {% else %}
     <p class="note">Test Mode: no real money moves. Use UPI ID <b>success@razorpay</b>, or a test card from Razorpay's docs.</p>
   {% endif %}
   <pre id="log"></pre>
 </main>
-{% if o.status == 'PENDING' and not offline %}
+{% if o.status == 'PENDING' and mock %}
+<script>
+{
+  const log = (m, d) => { document.getElementById('log').textContent = m + (d ? '\n' + JSON.stringify(d, null, 2) : ''); };
+  async function pay(outcome) {
+    // 1. the simulated gateway returns what Razorpay Checkout would: order id, payment id, signature
+    const g = await fetch('/order/{{ o.id }}/mock-pay', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({outcome})});
+    const resp = await g.json();
+    if (!g.ok) { log('Gateway refused', resp); return; }
+    log('Gateway returned a payment, verifying signature on the server…', resp);
+    // 2. same call as with real Razorpay: the server checks the signature
+    const r = await fetch('/order/{{ o.id }}/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(resp)});
+    const d = await r.json();
+    document.getElementById('status').textContent = d.status || 'PENDING (signature refused)';
+    log(r.ok ? 'Payment verified' : 'Verification refused', d);
+    if (r.ok) document.getElementById('paybox').remove();
+  }
+  document.getElementById('pay').addEventListener('click', () => pay('success'));
+  document.getElementById('tamper').addEventListener('click', () => pay('tampered'));
+}
+</script>
+{% elif o.status == 'PENDING' and not offline %}
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>
 {

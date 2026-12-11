@@ -2,8 +2,16 @@
 
   POST /order                    from Cart: insert PENDING order in RDS, create a Razorpay test order
   GET  /order/<id>               order as JSON (status, payment id, SQS message id, document key)
-  GET  /order/<id>/pay           Razorpay Checkout page (Test Mode)
+  GET  /order/<id>/pay           payment page: Razorpay Checkout, or the simulated gateway in mock mode
+  POST /order/<id>/mock-pay      mock mode only: plays Razorpay's part, returns a signed payment
   POST /order/<id>/verify        check the payment signature → PAID → message to SQS
+
+Payment modes (env RAZORPAY_MODE):
+  ""        real Razorpay Test Mode: create order via the Razorpay API, pay in Razorpay Checkout
+  "mock"    SIMULATED gateway (used in this lab: Razorpay required business KYC to issue test keys).
+            /mock-pay signs "order_id|payment_id" with HMAC-SHA256 and RAZORPAY_KEY_SECRET exactly as
+            Razorpay does, so /verify runs the same signature check either way.
+  "offline" local docker-compose tests: no gateway at all, tests sign the payload themselves
   POST /order/<id>/document      upload a file (multipart "file") or generate a receipt → private S3, key in RDS
   GET  /order/<id>/document      look up the key in RDS → presigned S3 URL valid 5 minutes (?redirect=1 to follow)
   GET  /healthz  /readyz
@@ -15,6 +23,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import sys
 from datetime import datetime, timezone
 
@@ -34,8 +43,11 @@ S3_BUCKET = os.environ.get("S3_BUCKET", "")
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")  # https://shop.omverma.trade
 RZP_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "")
 RZP_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "")
-# offline = skip the Razorpay API (local tests without keys). Never set in the Helm chart.
-RZP_OFFLINE = os.environ.get("RAZORPAY_MODE", "") == "offline"
+RZP_MODE = os.environ.get("RAZORPAY_MODE", "")  # "", "mock" or "offline" (see module docstring)
+if RZP_MODE not in ("", "mock", "offline"):
+    raise SystemExit(f"RAZORPAY_MODE must be empty, mock or offline, not {RZP_MODE!r}")
+RZP_OFFLINE = RZP_MODE == "offline"
+RZP_MOCK = RZP_MODE == "mock"
 PRESIGN_SECONDS = 300
 
 pool = make_pool()
@@ -45,6 +57,15 @@ if not sqs:
     log.warning("SQS_QUEUE_URL not set: order events are logged, not sent (local mode)")
 if RZP_OFFLINE:
     log.warning("RAZORPAY_MODE=offline: Razorpay API is not called (local mode)")
+if RZP_MOCK:
+    log.warning("RAZORPAY_MODE=mock: payments are SIMULATED, Razorpay is not called")
+if not RZP_OFFLINE and not RZP_KEY_SECRET:
+    raise SystemExit("RAZORPAY_KEY_SECRET is required: payment signatures can't be checked without it")
+
+
+def sign(rzp_order_id: str, payment_id: str) -> str:
+    """Razorpay's payment signature: HMAC-SHA256 of "<order_id>|<payment_id>" with the key secret."""
+    return hmac.new(RZP_KEY_SECRET.encode(), f"{rzp_order_id}|{payment_id}".encode(), hashlib.sha256).hexdigest()
 
 
 def get_order(order_id: int) -> dict:
@@ -93,6 +114,8 @@ def create_order():
     # 2. Razorpay order: the amount is fixed server-side, the browser can't change it
     if RZP_OFFLINE:
         rzp_id = f"order_local_{order_id}"
+    elif RZP_MOCK:
+        rzp_id = f"order_mock_{order_id}_{secrets.token_hex(4)}"
     else:
         try:
             r = requests.post(
@@ -125,7 +148,29 @@ def read_order(order_id):
 @app.get("/order/<int:order_id>/pay")
 def pay_page(order_id):
     o = get_order(order_id)
-    return render_template("pay.html", o=o, key_id=RZP_KEY_ID, offline=RZP_OFFLINE)
+    return render_template("pay.html", o=o, key_id=RZP_KEY_ID, offline=RZP_OFFLINE, mock=RZP_MOCK)
+
+
+@app.post("/order/<int:order_id>/mock-pay")
+def mock_pay(order_id):
+    """SIMULATED gateway (mock mode only): what Razorpay Checkout hands the browser after a payment.
+
+    {"outcome": "success"} → a payment id + the correct signature.
+    {"outcome": "tampered"} → a payment id + a WRONG signature, to show /verify refusing it.
+    """
+    if not RZP_MOCK:
+        abort(404, description="mock payments are only available with RAZORPAY_MODE=mock")
+    o = get_order(order_id)
+    if o["status"] != "PENDING":
+        return jsonify(error=f"order {order_id} is {o['status']}, not PENDING"), 409
+    outcome = (request.get_json(silent=True) or {}).get("outcome", "success")
+    payment_id = f"pay_mock_{secrets.token_hex(7)}"
+    signature = sign(o["razorpay_order_id"], payment_id)
+    if outcome == "tampered":
+        signature = sign(o["razorpay_order_id"], payment_id + "x")  # signed for a different payment
+    log.info("order_id=%d SIMULATED payment outcome=%s payment_id=%s", order_id, outcome, payment_id)
+    return jsonify(razorpay_order_id=o["razorpay_order_id"], razorpay_payment_id=payment_id,
+                   razorpay_signature=signature, simulated=True)
 
 
 @app.post("/order/<int:order_id>/verify")
@@ -143,8 +188,8 @@ def verify(order_id):
         return jsonify(error="razorpay_order_id does not belong to this order"), 400
 
     # Razorpay signs "<razorpay_order_id>|<razorpay_payment_id>" with HMAC-SHA256 and our key secret.
-    expected = hmac.new(RZP_KEY_SECRET.encode(), f"{rzp_order}|{payment_id}".encode(), hashlib.sha256).hexdigest()
-    if not payment_id or not hmac.compare_digest(expected, signature):
+    # Same check for real Razorpay and for the simulated gateway.
+    if not payment_id or not hmac.compare_digest(sign(rzp_order, payment_id), signature):
         log.warning("order_id=%d signature=invalid payment_id=%s", order_id, payment_id)
         return jsonify(error="invalid payment signature"), 400
 

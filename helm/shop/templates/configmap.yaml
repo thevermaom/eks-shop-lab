@@ -15,6 +15,7 @@ data:
   # Cart → Order through the ClusterIP Service's in-cluster DNS name
   ORDER_URL: "http://order-service.{{ .Release.Namespace }}.svc.cluster.local"
   PUBLIC_BASE_URL: "https://{{ .Values.host }}"
+  RAZORPAY_MODE: {{ .Values.paymentMode | quote }}   # mock = simulated gateway (see values.yaml)
   SQS_QUEUE_URL: {{ .Values.aws.sqsQueueUrl | quote }}
   SNS_TOPIC_ARN: {{ .Values.aws.snsTopicArn | quote }}
   S3_BUCKET: {{ .Values.aws.s3Bucket | quote }}

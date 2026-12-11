@@ -22,6 +22,12 @@ aws:
 
 cartTtlSeconds: 60
 
+# Payment gateway for the order service:
+#   mock  SIMULATED gateway (Razorpay wouldn't issue test keys without business KYC). Same HMAC-SHA256
+#         signature check as Razorpay; shop/razorpay holds a generated key_secret (set-secrets.ps1 -MockRazorpay).
+#   ""    real Razorpay Test Mode (shop/razorpay holds rzp_test_ keys)
+paymentMode: mock
+
 # Who may reach the ALB. Open to everyone for the demo.
 inboundCidrs: 0.0.0.0/0
 

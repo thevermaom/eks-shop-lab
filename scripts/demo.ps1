@@ -63,7 +63,7 @@ if ($Scene -contains 1) {
 
 # ---------------------------------------------------------------------------------------------
 if ($Scene -contains 2) {
-    Start-Scene '2-checkout-trace.log' 'Scene 2: checkout, Razorpay test payment, trace one order through RDS, SQS and SNS'
+    Start-Scene '2-checkout-trace.log' 'Scene 2: checkout, simulated payment (Razorpay-style signature check), trace one order through RDS, SQS and SNS'
     $cart = Get-Json Get "/api/cart/$User"
     if (-not $cart.items) { Get-Json Post "/api/cart/$User/items" @{ sku = 'mug'; qty = 1 } | Out-Null }
     $out = Run "POST $Url/api/cart/$User/checkout   (cart -> http://order-service.$Ns.svc.cluster.local/order)" {
@@ -71,7 +71,7 @@ if ($Scene -contains 2) {
     }
     $order = $out | ConvertFrom-Json
     $id = $order.order_id
-    Write-Log "`nOpen $($order.pay_url) and pay with UPI success@razorpay (Test Mode)." 'Green'
+    Write-Log "`nOpen $($order.pay_url): try 'Send a tampered payment' (refused), then 'Pay (simulated)'." 'Green'
     Start-Process $order.pay_url
     Read-Host 'Press Enter after the page says PAID'
 
