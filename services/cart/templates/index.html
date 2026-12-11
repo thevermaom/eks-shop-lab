@@ -3,67 +3,202 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shop lab cart</title>
+<title>Shop lab</title>
 <style>
-  body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#dff1f7;color:#06222e}
-  main{max-width:720px;margin:0 auto;padding:24px 16px}
-  h1{font-size:30px;margin:0 0 4px}
-  .muted{color:#3b5a66;margin:0 0 20px}
-  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
-  button,input{font:inherit;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #a9cfdc;background:#fff;color:#06222e}
-  button{cursor:pointer;font-weight:600}
-  button.go{background:#06222e;color:#fff;border-color:#06222e}
-  .card{background:#fff;border:1px solid #a9cfdc;border-radius:12px;padding:16px;margin-top:12px}
-  .src{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:600;font-size:14px}
-  .redis{background:#ff2e7e;color:#fff}.rds{background:#06222e;color:#fff}
-  table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #e2eef2}
-  td:last-child{text-align:right;white-space:nowrap}
-  pre{background:#041a23;color:#d9eef5;padding:12px;border-radius:8px;overflow-x:auto;font-size:13px}
+  :root{--bg:#dff1f7;--ink:#06222e;--mut:#4a6672;--card:#fff;--line:#c4e0ea;--hot:#ff2e7e;--hotd:#d81b63;--ok:#0f8a5f}
+  *{box-sizing:border-box;min-width:0}
+  body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+  header{background:var(--ink);color:#fff}
+  .bar{max-width:1100px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .brand{font-weight:800;font-size:20px;letter-spacing:-.01em}
+  .brand span{color:var(--hot)}
+  .who{display:flex;align-items:center;gap:8px;font-size:14px}
+  .who input{width:96px;min-height:36px;border-radius:8px;border:0;padding:0 10px;font:inherit}
+  main{max-width:1100px;margin:0 auto;padding:24px 20px 60px;display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+  @media(min-width:900px){main{grid-template-columns:minmax(0,1fr) 400px;align-items:start}.cart{position:sticky;top:20px}}
+  h1{font-size:28px;margin:0 0 4px;letter-spacing:-.02em}
+  h2{font-size:20px;margin:0}
+  .muted{color:var(--mut);margin:0 0 18px;font-size:15px}
+  .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+  .prod{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;transition:transform .15s,box-shadow .15s}
+  .prod:hover{transform:translateY(-3px);box-shadow:0 10px 24px rgba(6,34,46,.10)}
+  .art{background:#eef8fb;height:140px;display:grid;place-items:center}
+  .art svg{width:96px;height:96px}
+  .info{padding:14px 16px 16px;display:flex;flex-direction:column;gap:10px;flex:1}
+  .name{font-weight:700}
+  .price{font-size:18px;font-weight:700}
+  button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid transparent;min-height:44px;padding:0 16px;font-weight:600;transition:background .15s,transform .05s}
+  button:active{transform:scale(.97)}
+  button:disabled{opacity:.5;cursor:default}
+  button:focus-visible,input:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+  .add{background:var(--ink);color:#fff;margin-top:auto}
+  .add:hover{background:#0d3a4c}
+  .cart{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
+  .cart-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+  .count{background:var(--bg);border-radius:999px;padding:2px 10px;font-size:14px;font-weight:600}
+  .src{border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:12px;background:#eef8fb}
+  .src b{display:inline-block;padding:1px 8px;border-radius:999px;color:#fff;margin-right:6px}
+  .src.redis b{background:var(--hot)}.src.rds b{background:var(--ink)}
+  .meter{height:6px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden}
+  .meter i{display:block;height:100%;background:var(--hot);transition:width 1s linear}
+  .src.rds .meter i{background:var(--ink)}
+  .linkbtn{background:none;border:0;min-height:auto;padding:0;color:var(--hotd);text-decoration:underline;font-weight:600}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:12px 0;border-bottom:1px solid #e6f1f5}
+  .row .n{font-weight:600}
+  .row .u{font-size:13px;color:var(--mut)}
+  .step{display:flex;align-items:center;border:1px solid var(--line);border-radius:10px}
+  .step button{min-height:36px;width:36px;padding:0;background:none;font-size:18px;color:var(--ink)}
+  .step span{width:28px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600}
+  .lt{display:flex;flex-direction:column;align-items:flex-end;gap:2px;white-space:nowrap}
+  .del{background:none;min-height:auto;padding:2px 0;color:var(--mut);font-size:13px;display:flex;align-items:center;gap:4px}
+  .del:hover{color:var(--hotd)}
+  .del svg{width:14px;height:14px}
+  .empty{text-align:center;color:var(--mut);padding:28px 0}
+  .tot{display:flex;justify-content:space-between;font-size:20px;font-weight:800;padding:14px 0}
+  .actions{display:flex;gap:10px}
+  .pay{flex:1;background:var(--hot);color:#fff}
+  .pay:hover{background:var(--hotd)}
+  .clear{background:#fff;border-color:var(--line);color:var(--ink)}
+  .toasts{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;z-index:9;width:min(92vw,420px)}
+  .toast{background:var(--ink);color:#fff;border-radius:12px;padding:12px 16px;font-size:15px;box-shadow:0 8px 24px rgba(0,0,0,.2);animation:in .2s ease-out}
+  .toast.err{background:#b3123f}
+  @keyframes in{from{opacity:0;transform:translateY(8px)}}
+  @media(prefers-reduced-motion:reduce){.prod,.toast,.meter i{transition:none;animation:none}}
 </style>
 </head>
 <body>
+<header><div class="bar">
+  <div class="brand">Shop<span>lab</span></div>
+  <label class="who" for="user">Shopping as <input id="user" value="u1" autocomplete="off"></label>
+</div></header>
+
 <main>
-  <h1>Shop lab cart</h1>
-  <p class="muted">Every read says where it came from: Redis (cached for 60 s) or RDS. Payments use Razorpay Test Mode.</p>
-  <div class="row"><label for="user">User</label><input id="user" value="u1" size="8"><button id="reload" type="button">Load cart</button></div>
-  <div class="row">
-    {% for sku, item in catalog.items() %}
-    <button type="button" data-sku="{{ sku }}">Add {{ item.name }} (₹{{ "%.2f"|format(item.price_paise / 100) }})</button>
-    {% endfor %}
-  </div>
-  <div class="card" id="cart">Loading…</div>
-  <div class="row" style="margin-top:14px"><button class="go" id="checkout" type="button">Checkout and pay</button></div>
-  <pre id="log"></pre>
+  <section>
+    <h1>Products</h1>
+    <p class="muted">Every change is saved to the database first, then cached in Redis for {{ ttl }} seconds.</p>
+    <div class="grid" id="products"></div>
+  </section>
+
+  <aside class="cart" aria-live="polite">
+    <div class="cart-head"><h2>Your cart</h2><span class="count" id="count">0 items</span></div>
+    <div class="src" id="src" hidden></div>
+    <div id="rows"></div>
+    <div class="tot"><span>Total</span><span id="total">₹0.00</span></div>
+    <div class="actions">
+      <button class="clear" id="clear" type="button">Clear cart</button>
+      <button class="pay" id="checkout" type="button">Checkout and pay</button>
+    </div>
+  </aside>
 </main>
+<div class="toasts" id="toasts"></div>
+
 <script>
 {
+  const CATALOG = {{ catalog | tojson }};
+  const TTL = {{ ttl }};
+  // Simple drawings for each product (kept inline: no image files to host)
+  const ART = {
+    book: '<svg viewBox="0 0 96 96"><rect x="20" y="12" width="56" height="72" rx="6" fill="#06222e"/><rect x="26" y="12" width="6" height="72" fill="#ff2e7e"/><rect x="40" y="28" width="28" height="5" rx="2" fill="#dff1f7"/><rect x="40" y="38" width="20" height="4" rx="2" fill="#8fb9c8"/><circle cx="54" cy="62" r="10" fill="none" stroke="#dff1f7" stroke-width="3"/><path d="M54 52v20M44 62h20" stroke="#dff1f7" stroke-width="2"/></svg>',
+    mug: '<svg viewBox="0 0 96 96"><path d="M22 30h40v38a12 12 0 0 1-12 12H34a12 12 0 0 1-12-12z" fill="#ff2e7e"/><path d="M62 38h6a10 10 0 0 1 0 20h-6" fill="none" stroke="#ff2e7e" stroke-width="7"/><rect x="22" y="26" width="40" height="8" rx="3" fill="#d81b63"/><path d="M34 12c-4 5 4 7 0 12M46 12c-4 5 4 7 0 12" stroke="#8fb9c8" stroke-width="3" fill="none" stroke-linecap="round"/></svg>',
+    tshirt: '<svg viewBox="0 0 96 96"><path d="M34 14l-22 12 8 16 8-4v42h40V38l8 4 8-16-22-12c-2 6-8 10-14 10s-12-4-14-10z" fill="#06222e"/><path d="M38 50h20" stroke="#ff2e7e" stroke-width="5" stroke-linecap="round"/></svg>',
+  };
+  const TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+
   const $ = id => document.getElementById(id);
-  const base = '/api/cart/';
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const rupees = p => '₹' + (p / 100).toFixed(2);
-  const user = () => encodeURIComponent($('user').value.trim() || 'u1');
-  const note = (msg, data) => { $('log').textContent = msg + '\n' + JSON.stringify(data, null, 2); };
+  const base = () => '/api/cart/' + encodeURIComponent($('user').value.trim() || 'u1');
+  let cart = {items: []}, left = 0, timer = null, busy = false;
 
-  function render(c) {
-    const rows = c.items.map(i => `<tr><td>${esc(i.sku)} × ${i.qty}</td><td>${rupees(i.qty * i.price_paise)}</td></tr>`).join('');
-    $('cart').innerHTML = `<p>Source: <span class="src ${esc(c.source)}">${esc(c.source)}</span></p>` +
-      (rows ? `<table>${rows}<tr><td><b>Total</b></td><td><b>${rupees(c.total_paise)}</b></td></tr></table>` : '<p>Cart is empty.</p>');
+  function toast(msg, err) {
+    const t = document.createElement('div');
+    t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
+    $('toasts').appendChild(t); setTimeout(() => t.remove(), 2600);
   }
-  async function load() {
-    const r = await fetch(base + user());
-    const c = await r.json(); render(c); note('GET ' + base + user(), c);
+
+  // Calls the API; every write comes back with the fresh cart (read from RDS, re-cached in Redis)
+  async function api(method, path, body) {
+    if (busy) return null;
+    busy = true; document.querySelectorAll('button').forEach(b => b.disabled = true);
+    try {
+      const r = await fetch(base() + path, {method, headers: {'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { toast(d.error || 'Something went wrong', true); return null; }
+      return d;
+    } catch (e) { toast('Network error', true); return null; }
+    finally { busy = false; document.querySelectorAll('button').forEach(b => b.disabled = false); render(); }
   }
-  document.querySelectorAll('[data-sku]').forEach(b => b.addEventListener('click', async () => {
-    const r = await fetch(base + user() + '/items', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({sku: b.dataset.sku, qty: 1})});
-    const c = await r.json(); if (r.ok) render(c); note('POST ' + base + user() + '/items', c);
-  }));
-  $('checkout').addEventListener('click', async () => {
-    const r = await fetch(base + user() + '/checkout', {method: 'POST'});
-    const o = await r.json(); note('POST checkout', o);
-    if (r.ok && o.pay_url) location.href = o.pay_url;
+
+  function renderProducts() {
+    $('products').innerHTML = Object.entries(CATALOG).map(([sku, p]) => `
+      <article class="prod"><div class="art">${ART[sku] || ''}</div>
+        <div class="info"><div class="name">${esc(p.name)}</div><div class="price">${rupees(p.price_paise)}</div>
+        <button class="add" type="button" data-add="${esc(sku)}">Add to cart</button></div></article>`).join('');
+  }
+
+  function renderSource() {
+    const s = $('src'); if (!cart.source) { s.hidden = true; return; }
+    s.hidden = false; s.className = 'src ' + cart.source;
+    const pct = Math.max(0, left) / TTL * 100;
+    const head = cart.source === 'redis'
+      ? `<b>Redis</b>Served from the cache.`
+      : `<b>RDS</b>Loaded from the database and cached again.`;
+    const tail = left > 0
+      ? ` Cache copy expires in <strong>${left}s</strong>.`
+      : ` Cache copy expired: <button class="linkbtn" type="button" id="refresh">reload from RDS</button>`;
+    s.innerHTML = head + tail + `<div class="meter"><i style="width:${pct}%"></i></div>`;
+    const rb = $('refresh'); if (rb) rb.onclick = load;
+  }
+
+  function render() {
+    const items = cart.items || [];
+    const n = items.reduce((a, i) => a + i.qty, 0);
+    $('count').textContent = n + (n === 1 ? ' item' : ' items');
+    $('total').textContent = rupees(cart.total_paise || 0);
+    $('rows').innerHTML = items.length ? items.map(i => `
+      <div class="row">
+        <div><div class="n">${esc((CATALOG[i.sku] || {}).name || i.sku)}</div><div class="u">${rupees(i.price_paise)} each</div></div>
+        <div class="step"><button type="button" data-qty="${esc(i.sku)}" data-to="${i.qty - 1}" aria-label="One less">−</button><span>${i.qty}</span><button type="button" data-qty="${esc(i.sku)}" data-to="${i.qty + 1}" aria-label="One more" ${i.qty >= 99 ? 'disabled' : ''}>+</button></div>
+        <div class="lt"><strong>${rupees(i.qty * i.price_paise)}</strong><button class="del" type="button" data-del="${esc(i.sku)}">${TRASH}Remove</button></div>
+      </div>`).join('') : '<div class="empty">Your cart is empty.<br>Add something from the products.</div>';
+    $('checkout').disabled = busy || !items.length;
+    $('clear').disabled = busy || !items.length;
+    renderSource();
+  }
+
+  function setCart(d) {
+    if (!d) return;
+    cart = d; left = d.ttl_left ?? TTL;
+    clearInterval(timer);
+    timer = setInterval(() => { left--; renderSource(); if (left <= 0) clearInterval(timer); }, 1000);
+    render();
+  }
+
+  async function load() { setCart(await api('GET', '')); }
+
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    if (b.dataset.add) {
+      const d = await api('POST', '/items', {sku: b.dataset.add, qty: 1});
+      if (d) { setCart(d); toast(CATALOG[b.dataset.add].name + ' added'); }
+    } else if (b.dataset.qty) {
+      const d = await api('PUT', '/items/' + encodeURIComponent(b.dataset.qty), {qty: +b.dataset.to});
+      if (d) { setCart(d); if (+b.dataset.to === 0) toast('Item removed'); }
+    } else if (b.dataset.del) {
+      const d = await api('DELETE', '/items/' + encodeURIComponent(b.dataset.del));
+      if (d) { setCart(d); toast((CATALOG[b.dataset.del] || {}).name + ' removed'); }
+    } else if (b.id === 'clear') {
+      const d = await api('DELETE', ''); if (d) { setCart(d); toast('Cart cleared'); }
+    } else if (b.id === 'checkout') {
+      b.textContent = 'Creating order…';
+      const o = await api('POST', '/checkout');
+      if (o && o.pay_url) { toast('Order ' + o.order_id + ' created'); location.href = o.pay_url; }
+      else b.textContent = 'Checkout and pay';
+    }
   });
-  $('reload').addEventListener('click', load);
-  load();
+  $('user').addEventListener('change', load);
+
+  renderProducts(); render(); load();
 }
 </script>
 </body>

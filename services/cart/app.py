@@ -2,8 +2,11 @@
 
   GET    /api/cart                      small web page to try the flow in a browser
   GET    /api/cart/<user>               cart: Redis first (CACHE HIT), else RDS (CACHE MISS) + refill
-  POST   /api/cart/<user>/items         {"sku": "book", "qty": 1}  write RDS, then refresh Redis
+                                        on a hit, ttl_left = seconds until the Redis copy expires
+  POST   /api/cart/<user>/items         {"sku": "book", "qty": 1}  add to the quantity; write RDS, then refresh Redis
+  PUT    /api/cart/<user>/items/<sku>   {"qty": 3}  set the quantity (0 removes the item)
   DELETE /api/cart/<user>/items/<sku>   remove an item
+  DELETE /api/cart/<user>               empty the cart
   POST   /api/cart/<user>/checkout      call Order Service by its in-cluster DNS name, then empty the cart
   GET    /healthz  /readyz              liveness / readiness (readiness checks RDS + Redis)
 
@@ -69,18 +72,29 @@ def get_cart(user: str) -> dict:
         log.warning("redis read failed key=%s error=%s", key(user), e)
         cached = None
     if cached is not None:
-        log.info("CACHE HIT key=%s ttl_left=%s", key(user), cache.ttl(key(user)))
-        return {**json.loads(cached), "source": "redis"}
+        try:
+            ttl_left = cache.ttl(key(user))
+        except redis.RedisError:
+            ttl_left = None
+        log.info("CACHE HIT key=%s ttl_left=%s", key(user), ttl_left)
+        return {**json.loads(cached), "source": "redis", "ttl_left": ttl_left}
     cart = load_from_db(user)
     refill(user, cart)
     log.info("CACHE MISS key=%s loaded_from=rds items=%d refilled_ttl=%d", key(user), len(cart["items"]), CART_TTL)
-    return {**cart, "source": "rds"}
+    return {**cart, "source": "rds", "ttl_left": CART_TTL}
+
+
+def changed(user: str, status: int = 200):
+    """After any write to RDS: refresh Redis from RDS and return the new cart."""
+    cart = load_from_db(user)
+    refill(user, cart)
+    return jsonify({**cart, "source": "rds", "ttl_left": CART_TTL}), status
 
 
 @app.get("/api/cart")
 @app.get("/api/cart/")
 def page():
-    return render_template("index.html", catalog=CATALOG)
+    return render_template("index.html", catalog=CATALOG, ttl=CART_TTL)
 
 
 @app.get("/api/cart/<user>")
@@ -103,10 +117,29 @@ def add_item(user):
                ON CONFLICT (user_id, sku) DO UPDATE SET qty = cart_items.qty + EXCLUDED.qty, updated_at = now()""",
             (user, sku, qty, CATALOG[sku]["price_paise"]),
         )
-    cart = load_from_db(user)  # 2. then refresh the cache from what RDS now holds
-    refill(user, cart)
     log.info("item added user=%s sku=%s qty=%d written=rds cached=redis ttl=%d", user, sku, qty, CART_TTL)
-    return jsonify({**cart, "source": "rds"}), 201
+    return changed(user, 201)  # 2. then refresh the cache from what RDS now holds
+
+
+@app.put("/api/cart/<user>/items/<sku>")
+def set_qty(user, sku):
+    qty = (request.get_json(silent=True) or {}).get("qty")
+    if sku not in CATALOG:
+        return jsonify(error="unknown sku"), 400
+    if not isinstance(qty, int) or not 0 <= qty <= 99:
+        return jsonify(error="qty must be a whole number from 0 to 99"), 400
+    ensure_schema(pool, log)
+    with pool.connection() as conn:
+        if qty == 0:
+            conn.execute("DELETE FROM cart_items WHERE user_id = %s AND sku = %s", (user, sku))
+        else:
+            conn.execute(
+                """INSERT INTO cart_items (user_id, sku, qty, price_paise) VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (user_id, sku) DO UPDATE SET qty = EXCLUDED.qty, updated_at = now()""",
+                (user, sku, qty, CATALOG[sku]["price_paise"]),
+            )
+    log.info("qty set user=%s sku=%s qty=%d written=rds", user, sku, qty)
+    return changed(user)
 
 
 @app.delete("/api/cart/<user>/items/<sku>")
@@ -114,9 +147,17 @@ def remove_item(user, sku):
     ensure_schema(pool, log)
     with pool.connection() as conn:
         conn.execute("DELETE FROM cart_items WHERE user_id = %s AND sku = %s", (user, sku))
-    cart = load_from_db(user)
-    refill(user, cart)
-    return jsonify({**cart, "source": "rds"})
+    log.info("item removed user=%s sku=%s written=rds", user, sku)
+    return changed(user)
+
+
+@app.delete("/api/cart/<user>")
+def clear_cart(user):
+    ensure_schema(pool, log)
+    with pool.connection() as conn:
+        conn.execute("DELETE FROM cart_items WHERE user_id = %s", (user,))
+    log.info("cart cleared user=%s written=rds", user)
+    return changed(user)
 
 
 @app.post("/api/cart/<user>/checkout")
