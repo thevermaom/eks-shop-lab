@@ -1,5 +1,11 @@
+# Python libraries the cart service needs. "~=3.1" means "3.1 or any newer 3.x".
+# Flask: the web framework (routes, JSON responses, HTML templates).
 Flask~=3.1
+# gunicorn: the production web server that runs the Flask app.
 gunicorn~=23.0
+# psycopg: the PostgreSQL driver; [binary] = prebuilt, [pool] = connection pooling.
 psycopg[binary,pool]~=3.2
+# redis: the Redis client (the cart cache).
 redis~=5.2
+# requests: HTTP client, used to call the Order Service at checkout.
 requests~=2.32

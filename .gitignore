@@ -1,17 +1,26 @@
+# Files Git must never track or commit.
+
 # Terraform: plugins, state and plans never go in Git (state lives in S3: omverma-tfstate)
+# Downloaded providers and modules.
 .terraform/
+# State files (Terraform's record of what exists; can contain sensitive details).
 *.tfstate
 *.tfstate.*
+# Variable files (hold your email).
 *.tfvars
+# Saved plans and crash dumps.
 tfplan
 crash.log
 
 # Secrets: never in Git. Real values live in AWS Secrets Manager.
+# Local environment file.
 .env
+# Private keys and certificates.
 *.pem
 *.key
 
 # Python
+# Compiled cache files and local virtual environments.
 __pycache__/
 *.pyc
 .venv/

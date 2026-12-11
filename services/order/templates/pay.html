@@ -1,28 +1,46 @@
 <!DOCTYPE html>
+{#
+  The payment page for one order, served by the order service at /order/<id>/pay.
+  Flask fills in the double-curly-brace parts with the order row from RDS ("o") and the payment mode.
+  Comments in this curly-brace-hash style are removed by Flask and never reach the browser.
+
+  What happens on this page:
+    1. Pay: in mock mode the simulated gateway returns a signed payment; the browser sends it to
+       /verify, the server checks the signature, marks the order PAID and sends an event to SQS.
+    2. The progress steps fill in: created -> paid -> SQS message -> confirmation email.
+    3. Receipt: create one (or upload a file) into private S3; Open gets a 5-minute download link.
+#}
 <html lang="en">
 <head>
+{# Text encoding, and fit phone screens. #}
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pay for order {{ o.id }}</title>
 <style>
+  /* ---- Colours: background, text, muted, card, border, pink accent, darker pink, green (ok), red (bad) ---- */
   :root{--bg:#dff1f7;--ink:#06222e;--mut:#4a6672;--card:#fff;--line:#c4e0ea;--hot:#ff2e7e;--hotd:#d81b63;--ok:#0f8a5f;--bad:#b3123f}
+  /* Sizes include padding and borders; boxes may shrink (stops overflow). */
   *{box-sizing:border-box;min-width:0}
+  /* ---- Page and top bar ---- */
   body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
   header{background:var(--ink);color:#fff}
   .bar{max-width:1000px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px}
   .brand{font-weight:800;font-size:20px;color:#fff;text-decoration:none}
   .brand span{color:var(--hot)}
   .bar a.back{color:#fff;font-size:14px}
+  /* ---- Layout: one column on phones; order card + side cards on wide screens ---- */
   main{max-width:1000px;margin:0 auto;padding:24px 20px 60px;display:grid;gap:20px;grid-template-columns:minmax(0,1fr)}
   @media(min-width:860px){main{grid-template-columns:minmax(0,1fr) 340px;align-items:start}}
   h1{font-size:28px;margin:0;letter-spacing:-.02em}
   h2{font-size:18px;margin:0 0 12px}
+  /* ---- Cards, order title, status label (green PAID, amber PENDING), big amount ---- */
   .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
   .top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
   .pill{border-radius:999px;padding:3px 12px;font-size:14px;font-weight:700;color:#fff;background:var(--mut)}
   .pill.PAID{background:var(--ok)}.pill.PENDING{background:#b86e00}
   .amt{font-size:40px;font-weight:800;letter-spacing:-.02em;margin:6px 0 16px}
-  /* progress */
+  /* ---- Progress steps: a numbered dot per step joined by a line. done = green tick,
+     now = pulsing pink (in progress), fail = red cross ---- */
   .steps{list-style:none;margin:0;padding:0;display:grid;gap:0}
   .steps li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;position:relative;padding-bottom:16px}
   .steps li:not(:last-child)::before{content:"";position:absolute;left:13px;top:28px;bottom:0;width:2px;background:var(--line)}
@@ -34,7 +52,7 @@
   @keyframes pulse{50%{box-shadow:0 0 0 6px rgba(255,46,126,.18)}}
   .steps b{display:block}
   .steps small{color:var(--mut);font-size:13px;word-break:break-all}
-  /* buttons */
+  /* ---- Buttons: pink Pay, white "ghost", dark; shrink when pressed, faded when disabled ---- */
   button,.btn{font:inherit;font-weight:600;cursor:pointer;border-radius:10px;border:1px solid transparent;min-height:46px;padding:0 18px;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;transition:background .15s,transform .05s}
   button:active{transform:scale(.97)}
   button:disabled{opacity:.5;cursor:default}
@@ -47,11 +65,12 @@
   .row2{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
   .row2>*{flex:1 1 140px}
   .note{font-size:13px;color:var(--mut);margin:12px 0 0}
-  /* summary */
+  /* ---- Summary card: one line per item, then the total ---- */
   .line{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #e6f1f5;font-size:15px}
   .line span:first-child{color:var(--mut)}
   .tot{display:flex;justify-content:space-between;font-weight:800;font-size:18px;padding-top:10px}
-  /* document */
+  /* ---- Receipt card: dashed drop box (pink while a file is dragged over it), bullet list,
+     and the saved-file row with its Open button ---- */
   .drop{display:block;border:2px dashed var(--line);border-radius:12px;padding:14px;text-align:center;color:var(--mut);font-size:14px;cursor:pointer;transition:border-color .15s,background .15s}
   .how{margin:0 0 14px;padding:0;list-style:none;display:grid;gap:6px;font-size:14px;color:var(--mut)}
   .how li{display:flex;gap:8px}
@@ -62,26 +81,32 @@
   .doc{display:flex;align-items:center;gap:12px;background:#eef8fb;border-radius:12px;padding:12px;margin-top:12px}
   .doc svg{flex:none;width:32px;height:32px}
   .doc .k{font-size:13px;color:var(--mut);word-break:break-all}
+  /* Anything with class "hidden" is not shown. */
   .hidden{display:none!important}
+  /* ---- Toasts (green = success, red = error) and the full-screen confetti layer ---- */
   .toasts{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;z-index:9;width:min(92vw,420px)}
   .toast{background:var(--ink);color:#fff;border-radius:12px;padding:12px 16px;font-size:15px;box-shadow:0 8px 24px rgba(0,0,0,.2);animation:in .2s ease-out}
   .toast.ok{background:var(--ok)}.toast.err{background:var(--bad)}
   @keyframes in{from{opacity:0;transform:translateY(8px)}}
   .confetti{position:fixed;inset:0;pointer-events:none;z-index:8}
+  /* No animations for people who turned them off in their system settings. */
   @media(prefers-reduced-motion:reduce){.now .dot,.toast{animation:none}}
 </style>
 </head>
 <body>
+{# Top bar with links back to the cart page. #}
 <header><div class="bar">
   <a class="brand" href="/api/cart">Shop<span>lab</span></a>
   <a class="back" href="/api/cart">← Back to shop</a>
 </div></header>
 
 <main>
+  {# Main card: order number, status label, amount, progress steps and the pay buttons. #}
   <section class="card">
     <div class="top"><h1>Order #{{ o.id }}</h1><span class="pill {{ o.status }}" id="pill">{{ o.status }}</span></div>
     <div class="amt">₹{{ "%.2f"|format(o.amount_paise / 100) }}</div>
 
+    {# The four steps. Step 1 is always done (the order exists); the JavaScript updates steps 2-4. #}
     <ol class="steps" id="steps">
       <li class="done"><span class="dot">✓</span><div><b>Order created</b><small>Saved in RDS as PENDING</small></div></li>
       <li id="s-pay"><span class="dot">2</span><div><b>Payment verified</b><small id="s-pay-t">Waiting for payment</small></div></li>
@@ -89,6 +114,7 @@
       <li id="s-sns"><span class="dot">4</span><div><b>Confirmation email</b><small id="s-sns-t">The worker reads SQS and emails you through SNS</small></div></li>
     </ol>
 
+    {# Pay buttons: shown only while the order is PENDING. Mock mode = simulated gateway; otherwise real Razorpay. #}
     <div id="paybox" class="{{ '' if o.status == 'PENDING' and not offline else 'hidden' }}">
       {% if mock %}
         <button class="pay" id="pay" type="button">Pay ₹{{ "%.2f"|format(o.amount_paise / 100) }}</button>
@@ -104,7 +130,9 @@
     {% if offline %}<p class="note">Local offline mode: Razorpay is not called.</p>{% endif %}
   </section>
 
+  {# Side column: order summary and receipt. #}
   <aside style="display:grid;gap:20px">
+    {# Summary: one line per item (product name, quantity, line total), then the total. #}
     <section class="card">
       <h2>Summary</h2>
       {% for i in o["items"] %}
@@ -113,6 +141,7 @@
       <div class="tot"><span>Total</span><span>₹{{ "%.2f"|format(o.amount_paise / 100) }}</span></div>
     </section>
 
+    {# Receipt (the task's "order document"): create or upload, saved in private S3, key stored on the order in RDS. #}
     <section class="card">
       <h2>Receipt for this order</h2>
       <ul class="how">
@@ -126,6 +155,7 @@
         <input type="file" id="file">
         <span id="drop-t">Drop it here or <u>choose a file</u> (max 5 MB)</span>
       </label>
+      {# Shown once a file is saved: its name, its S3 key, and the Open button. #}
       <div class="doc hidden" id="doc">
         <svg viewBox="0 0 32 32" fill="none" stroke="#06222e" stroke-width="2"><path d="M8 3h11l6 6v20H8z"/><path d="M19 3v6h6M12 16h9M12 21h9"/></svg>
         <div style="flex:1"><b id="doc-n">document</b><div class="k" id="doc-k"></div></div>
@@ -135,37 +165,50 @@
     </section>
   </aside>
 </main>
+{# Where toasts appear, and a see-through drawing layer for the confetti. #}
 <div class="toasts" id="toasts"></div>
 <canvas class="confetti" id="confetti"></canvas>
 
 <script>
 {
+  // The order number, written into the page by Flask.
   const ID = {{ o.id }};
+  // Shortcut: $('pill') finds the element with id="pill".
   const $ = id => document.getElementById(id);
-  const S = {status: {{ o.status | tojson }}, payment: {{ o.razorpay_payment_id | tojson }}, sqs: {{ o.sqs_message_id | tojson }}, doc: {{ o.document_key | tojson }}};
+  // The order's current state from RDS (tojson makes safe JavaScript values; missing ones become null).
+  const S ={status: {{ o.status | tojson }}, payment: {{ o.razorpay_payment_id | tojson }}, sqs: {{ o.sqs_message_id | tojson }}, doc: {{ o.document_key | tojson }}};
+  // Send a POST with a JSON body to /order/<id><path>, e.g. post('/verify', {...}).
   const post = (path, body) => fetch('/order/' + ID + path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
 
+  // Show a short message for 3.2 seconds. kind: 'ok' (green), 'err' (red) or nothing (dark).
   function toast(msg, kind) {
     const t = document.createElement('div'); t.className = 'toast ' + (kind || ''); t.textContent = msg;
     $('toasts').appendChild(t); setTimeout(() => t.remove(), 3200);
   }
+  // Set a progress step's look (cls: 'done', 'now', 'fail' or '') and, optionally, its small text.
+  // The dot shows a tick for done, a cross for fail, otherwise the step's original number.
   function step(id, cls, text) {
     const li = $(id); li.className = cls;
     li.querySelector('.dot').textContent = cls === 'done' ? '✓' : cls === 'fail' ? '✕' : li.querySelector('.dot').dataset.n || li.querySelector('.dot').textContent;
     if (text) $(id + '-t').textContent = text;
   }
+  // Remember each dot's original number (2, 3, 4) so step() can put it back.
   document.querySelectorAll('.dot').forEach(d => d.dataset.n = d.textContent);
 
+  // Draw the page from S: status label, steps, pay buttons, receipt row.
   function render() {
     $('pill').textContent = S.status; $('pill').className = 'pill ' + S.status;
+    // Paid: step 2 done; step 3 done if an SQS message ID was saved; step 4 = email on its way; hide the pay buttons.
     if (S.status === 'PAID') {
       step('s-pay', 'done', 'Payment ' + (S.payment || ''));
       step('s-sqs', S.sqs ? 'done' : 'fail', S.sqs ? 'Message ' + S.sqs : 'Not sent: check the order logs');
       step('s-sns', S.sqs ? 'now' : '', S.sqs ? 'On its way: check your inbox for "Order ' + ID + ' confirmed"' : null);
       $('paybox').classList.add('hidden');
+    // Not paid yet: step 2 is the current one.
     } else if (S.status === 'PENDING') {
       step('s-pay', 'now', 'Waiting for payment');
     }
+    // A receipt exists: show its file name and S3 key.
     if (S.doc) {
       $('doc').classList.remove('hidden');
       $('doc-n').textContent = S.doc.split('/').pop();
@@ -173,67 +216,87 @@
     }
   }
 
+  // Disable (true) or enable (false) every button, so nothing is clicked twice mid-request.
   function busy(on) { document.querySelectorAll('button').forEach(b => b.disabled = on); }
 
   // ---- payment ----
+  // Send the gateway's answer (order id, payment id, signature) to the server to check.
   async function verify(resp) {
     const r = await post('/verify', resp);
     const d = await r.json().catch(() => ({}));
+    // Refused (e.g. a wrong signature): step 2 turns red with the reason, then resets after 3.5 s.
     if (!r.ok) {
       step('s-pay', 'fail', 'Refused: ' + (d.error || 'verification failed'));
       toast('Payment refused: ' + (d.error || 'verification failed'), 'err');
       setTimeout(() => step('s-pay', 'now', 'Waiting for payment'), 3500);
       return;
     }
+    // Accepted: copy the new status, payment ID and SQS message ID into S, redraw, celebrate.
     Object.assign(S, {status: d.status, payment: d.razorpay_payment_id, sqs: d.sqs_message_id});
     render(); toast('Payment verified. Order ' + ID + ' is PAID', 'ok'); confetti();
   }
   window.verifyPayment = verify;  // used by the real Razorpay Checkout handler below
 
   {% if o.status == 'PENDING' and mock %}
+  // Simulated gateway (only included in mock mode). outcome: 'success' or 'tampered'.
   async function mockPay(outcome) {
     busy(true);
     step('s-pay', 'now', 'Contacting the payment gateway…');
     try {
+      // 1. Ask the simulated gateway for a signed payment (what Razorpay Checkout would hand back).
       const g = await post('/mock-pay', {outcome});
       const resp = await g.json();
       if (!g.ok) { toast(resp.error || 'Gateway refused', 'err'); return; }
       step('s-pay', 'now', 'Checking the signature on the server…');
+      // Half-second pause so you can read the step text.
       await new Promise(r => setTimeout(r, 500));
+      // 2. Same call as with real Razorpay: the server checks the signature.
       await verify(resp);
     } catch (e) { toast('Network error', 'err'); }
     finally { busy(false); }
   }
+  // The two buttons.
   $('pay').onclick = () => mockPay('success');
   $('tamper').onclick = () => mockPay('tampered');
   {% endif %}
 
   // ---- document ----
+  // Upload a file to the order service, or (file = null) ask it to generate a receipt.
   async function upload(file) {
     busy(true); $('drop-t').textContent = file ? 'Uploading ' + file.name + '…' : 'Generating receipt…';
     try {
+      // Form data with the file under the name "file" (empty form = generate a receipt).
       const fd = new FormData(); if (file) fd.append('file', file);
       const r = await fetch('/order/' + ID + '/document', {method: 'POST', body: fd});
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { toast(d.error || 'Upload failed', 'err'); return; }
+      // Saved: remember its S3 key and show the file row.
       S.doc = d.document_key; render(); toast(file ? 'File saved' : 'Receipt created', 'ok');
     } catch (e) { toast('Network error', 'err'); }
     finally { busy(false); $('drop-t').innerHTML = 'Drop it here or <u>choose a file</u> (max 5 MB)'; }
   }
+  // A file picked with "choose a file" -> upload it.
   $('file').onchange = e => e.target.files[0] && upload(e.target.files[0]);
+  // "Create receipt" -> generate one.
   $('gen').onclick = () => upload(null);
+  // Drag and drop: highlight the box while a file is over it, upload the file when dropped.
   const drop = $('drop');
   ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
   drop.addEventListener('drop', e => e.dataTransfer.files[0] && upload(e.dataTransfer.files[0]));
 
+  // "Open": get a fresh 5-minute download link and open it in a new tab, then count down its expiry.
   let expTimer;
   $('open').onclick = async () => {
+    // Open the tab right away (browsers block pop-ups opened later, after waiting for the server).
     const w = window.open('', '_blank');
+    // Ask the order service for the link: it looks up the key in RDS and signs a link for S3.
     const r = await fetch('/order/' + ID + '/document');
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { w && w.close(); toast(d.error || 'Could not get a link', 'err'); return; }
+    // Point the new tab at the link (or this tab, if pop-ups are blocked).
     if (w) w.location = d.url; else location.href = d.url;
+    // Show "expires in m:ss", ticking down every second.
     let left = d.expires_in; clearInterval(expTimer);
     const p = $('doc-exp'); p.classList.remove('hidden');
     const tick = () => { p.textContent = left > 0 ? 'Private link issued: it expires in ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + '.' : 'That link has expired. Press Open for a new one.'; left--; if (left < 0) clearInterval(expTimer); };
@@ -241,7 +304,9 @@
   };
 
   // ---- a small celebration ----
+  // 120 coloured bits fly up from the middle and fall for about 2 seconds (120 frames), then vanish.
   function confetti() {
+    // Skip it if the user turned off animations.
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const c = $('confetti'), x = c.getContext('2d'); c.width = innerWidth; c.height = innerHeight;
     const cols = ['#ff2e7e', '#06222e', '#0f8a5f', '#ffb800', '#6cc5e0'];
@@ -254,13 +319,17 @@
     })();
   }
 
+  // Draw the page once on load.
   render();
 }
 </script>
+{# Real Razorpay only (not used in mock mode): load Razorpay Checkout and open it on Pay. #}
 {% if o.status == 'PENDING' and not mock and not offline %}
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>
 {
+  // Razorpay's popup, set up with our key, the amount and Razorpay's order ID. After payment,
+  // handler passes Razorpay's answer to the same verify() used by the simulated gateway.
   const rzp = new Razorpay({
     key: {{ key_id | tojson }}, amount: {{ o.amount_paise }}, currency: 'INR',
     order_id: {{ o.razorpay_order_id | tojson }}, name: 'Shop lab', description: 'Order {{ o.id }}',

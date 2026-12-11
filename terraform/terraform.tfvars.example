@@ -1,6 +1,9 @@
-# Copy to terraform.tfvars (gitignored) and fill in:
+# Example settings file. Copy it to terraform.tfvars (gitignored, so your email stays out of Git) and fill in:
 #   Copy-Item terraform.tfvars.example terraform.tfvars
-notification_email = "you@example.com" # SNS sends a confirmation link here; click it
 
-# Optional: keep SQS/SNS/Secrets Manager/STS traffic inside the VPC (~$2.20/day extra)
+# The email that receives "Order N confirmed" notifications. SNS sends a confirmation link here first; click it.
+notification_email = "you@example.com"
+
+# Optional: keep SQS/SNS/Secrets Manager/STS traffic inside the VPC (~$2.20/day extra).
+# Remove the # at the start of the next line to turn it on.
 # enable_interface_endpoints = true

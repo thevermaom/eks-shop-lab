@@ -1,18 +1,24 @@
 # ClusterIP Services: a stable virtual IP + DNS name in front of each app's pods, reachable only
 # inside the cluster. Cart calls order-service.shop.svc.cluster.local; the ALB uses the same Services
 # to find pod IPs (target-type ip sends traffic straight to the pods).
+# Pods come and go with new IPs; the Service's name and IP never change.
+# Loop twice: once for "cart", once for "order".
 {{- range $name := list "cart" "order" }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
+  # cart-service or order-service.
   name: {{ $name }}-service
   annotations:
-    # ALB health check per target group: only pods whose /readyz says OK get traffic
+    # ALB health check per target group: only pods whose /readyz says OK get traffic.
     alb.ingress.kubernetes.io/healthcheck-path: /readyz
 spec:
+  # ClusterIP = reachable only inside the cluster (the public entry point is the ALB/Ingress).
   type: ClusterIP
+  # Send traffic to pods labelled app=cart (or app=order).
   selector: { app: {{ $name }} }
   ports:
+    # The Service listens on port 80 and forwards to the pods' port named "http" (8000).
     - { name: http, port: 80, targetPort: http }
 {{- end }}

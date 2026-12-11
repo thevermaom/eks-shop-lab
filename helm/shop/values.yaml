@@ -1,25 +1,40 @@
-# Defaults for the shop chart. AWS-specific values (endpoints, ARNs, image registry) come from
-# values-aws.yaml, generated from Terraform outputs by scripts/helm-values.ps1. It holds resource
-# names and ARNs only (no secrets); see values-aws.example.yaml for its shape.
+# Defaults for the shop chart. The templates read these as .Values.<name>, e.g. .Values.host.
+# AWS-specific values (endpoints, ARNs, image registry) come from values-aws.yaml, generated from
+# Terraform outputs by scripts/helm-values.ps1. It holds resource names and ARNs only (no secrets);
+# see values-aws.example.yaml for its shape.
 #
 #   helm upgrade --install shop helm/shop -n shop --create-namespace -f helm/shop/values-aws.yaml --set image.tag=<git sha>
 
+# The public web address the load balancer answers on.
 host: shop.omverma.trade
+# AWS region (Mumbai).
 region: ap-south-1
 
+# Where the Docker images come from.
 image:
-  registry: ""          # <account>.dkr.ecr.ap-south-1.amazonaws.com   (values-aws.yaml)
-  tag: latest           # set to the git SHA by scripts/build-push.ps1
+  # <account>.dkr.ecr.ap-south-1.amazonaws.com   (filled in by values-aws.yaml)
+  registry: ""
+  # Which image version to run: set to the git commit with --set image.tag=<sha>.
+  tag: latest
 
+# Addresses of the AWS resources Terraform made. All filled in by values-aws.yaml.
 aws:
+  # RDS database hostname.
   rdsHost: ""
-  rdsSecretArn: ""      # Secrets Manager secret RDS made for its master password
+  # Secrets Manager secret RDS made for its master password.
+  rdsSecretArn: ""
+  # Redis hostname.
   redisHost: ""
+  # SQS queue URL for order events.
   sqsQueueUrl: ""
+  # SNS topic for order emails.
   snsTopicArn: ""
+  # Private S3 bucket for order documents.
   s3Bucket: ""
-  certificateArn: ""    # existing ACM cert: omverma.trade + *.omverma.trade
+  # Existing ACM certificate: omverma.trade + *.omverma.trade
+  certificateArn: ""
 
+# Seconds a cart stays cached in Redis.
 cartTtlSeconds: 60
 
 # Payment gateway for the order service:
@@ -28,33 +43,52 @@ cartTtlSeconds: 60
 #   ""    real Razorpay Test Mode (shop/razorpay holds rzp_test_ keys)
 paymentMode: mock
 
-# Who may reach the ALB. Open to everyone for the demo.
+# Who may reach the ALB. 0.0.0.0/0 = everyone on the internet, for the demo.
 inboundCidrs: 0.0.0.0/0
 
-# How often External Secrets re-reads Secrets Manager.
+# How often External Secrets re-reads Secrets Manager (1 hour).
 secretRefreshInterval: 1h
 
+# The apps to run. deployments.yaml makes one Deployment (+ ServiceAccount) for each entry.
 apps:
+  # The cart service.
   cart:
+    # Image name inside ECR: shop-lab/cart.
     image: cart
+    # Run 2 copies (pods).
     replicas: 2
+    # Kubernetes identity; has no IAM role (cart needs no AWS API access).
     serviceAccount: cart
+    # It serves HTTP, so it gets a port and health checks.
     http: true
+    # Kubernetes Secrets loaded as environment variables.
     secrets: [db-credentials]
+  # The order service.
   order:
     image: order
     replicas: 2
+    # Linked to IAM role shop-lab-order (S3 + SQS send).
     serviceAccount: order
     http: true
     secrets: [db-credentials, razorpay]
+  # The background worker (SQS → SNS).
   order-worker:
-    image: order                    # same image as order, different command
+    # Same image as order, different command.
+    image: order
+    # Run worker.py instead of the web server.
     command: ["python", "worker.py"]
+    # One copy is enough.
     replicas: 1
+    # Linked to IAM role shop-lab-order-worker (SQS receive + SNS publish).
     serviceAccount: order-worker
+    # No web server: no port, no HTTP health checks.
     http: false
+    # Needs no secrets.
     secrets: []
 
+# CPU and memory for every container.
 resources:
+  # Reserved for the pod when Kubernetes places it: 0.1 CPU core and 128 MiB RAM.
   requests: { cpu: 100m, memory: 128Mi }
+  # Hard cap: the container is restarted if it uses more than 256 MiB.
   limits: { memory: 256Mi }

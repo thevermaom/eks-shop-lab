@@ -8,42 +8,67 @@
 #
 # Pods get AWS permissions through EKS Pod Identity (eks-pod-identity-agent add-on + associations in iam.tf):
 # no access keys, no OIDC provider needed.
+#
+# Words used below:
+#   cluster       = the whole Kubernetes system: a control plane (the "brain") + worker nodes.
+#   control plane = the Kubernetes API and scheduler. AWS runs it for you; you never see its machines.
+#   node          = a worker machine (an EC2 virtual machine) where pods actually run.
+#   pod           = one running copy of an app (one or more containers sharing an IP).
 
+# Ready-made module that creates the cluster, its IAM roles, security groups and node group.
 module "eks" {
-  source  = "terraform-aws-modules/eks/aws"
+  # Public Terraform registry module.
+  source = "terraform-aws-modules/eks/aws"
+  # Any 20.x version from 20.37 up.
   version = "~> 20.37"
 
-  cluster_name    = var.project
-  cluster_version = "1.37" # current EKS default (aws eks describe-cluster-versions)
+  # The cluster's name: "shop-lab" (used by `aws eks update-kubeconfig --name shop-lab`).
+  cluster_name = var.project
+  # Kubernetes version; 1.37 is the current EKS default (aws eks describe-cluster-versions).
+  cluster_version = "1.37"
 
   # kubectl from your laptop reaches the API over the internet; access is still IAM-checked.
   cluster_endpoint_public_access = true
 
-  # Access entries (not the old aws-auth ConfigMap). Whoever runs terraform apply becomes cluster admin.
-  authentication_mode                      = "API"
+  # Who may use the cluster is managed with EKS "access entries" (not the old aws-auth ConfigMap).
+  authentication_mode = "API"
+  # Whoever runs terraform apply becomes cluster admin (that's you).
   enable_cluster_creator_admin_permissions = true
 
-  vpc_id                   = module.vpc.vpc_id
-  subnet_ids               = module.vpc.private_subnets # where nodes and pod IPs live
-  control_plane_subnet_ids = module.vpc.private_subnets # where EKS puts its control-plane ENIs
+  # Put the cluster in our VPC.
+  vpc_id = module.vpc.vpc_id
+  # Where nodes and pod IPs live: the private subnets.
+  subnet_ids = module.vpc.private_subnets
+  # Where EKS puts the control plane's network cards: also private.
+  control_plane_subnet_ids = module.vpc.private_subnets
 
-  # AWS-managed add-ons. vpc-cni and the pod identity agent must exist BEFORE nodes join,
-  # otherwise nodes come up without pod networking.
+  # AWS-managed add-ons (small system programs every cluster needs).
   cluster_addons = {
-    vpc-cni                = { before_compute = true }
+    # VPC CNI: gives every pod a real IP address from the VPC. Must exist BEFORE nodes join,
+    # otherwise nodes come up without pod networking.
+    vpc-cni = { before_compute = true }
+    # Pod Identity agent: hands each pod temporary AWS credentials for its IAM role (see iam.tf).
     eks-pod-identity-agent = { before_compute = true }
-    kube-proxy             = {}
-    coredns                = {} # the in-cluster DNS that resolves order-service.shop.svc.cluster.local
+    # kube-proxy: makes Service IPs (ClusterIP) forward to the right pods on each node.
+    kube-proxy = {}
+    # CoreDNS: the in-cluster DNS that resolves names like order-service.shop.svc.cluster.local.
+    coredns = {}
   }
 
+  # The worker machines, managed by EKS (it patches and replaces them for you).
   eks_managed_node_groups = {
+    # The node group's name.
     default = {
-      ami_type       = "AL2023_x86_64_STANDARD"
-      instance_types = ["t3.medium"] # 2 vCPU, 4 GiB, up to 17 pods per node
-      min_size       = 2
-      max_size       = 3
-      desired_size   = 2
-      # subnets default to subnet_ids above (private)
+      # Operating system image: Amazon Linux 2023 on Intel/AMD.
+      ami_type = "AL2023_x86_64_STANDARD"
+      # Machine size: 2 vCPU, 4 GiB RAM, up to 17 pods per node.
+      instance_types = ["t3.medium"]
+      # Never fewer than 2 nodes...
+      min_size = 2
+      # ...never more than 3...
+      max_size = 3
+      # ...and start with 2. Subnets default to subnet_ids above (private).
+      desired_size = 2
     }
   }
 }

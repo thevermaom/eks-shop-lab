@@ -1,12 +1,20 @@
 # Shape of values-aws.yaml. Don't edit by hand: scripts/helm-values.ps1 writes the real file from
-# `terraform output`. It holds resource names and ARNs only, no secrets.
+# `terraform output`. It holds resource names and ARNs only, no secrets. The numbers below are placeholders.
 image:
+  # Your ECR registry address (account ID + region).
   registry: 123456789012.dkr.ecr.ap-south-1.amazonaws.com
 aws:
+  # RDS database hostname.
   rdsHost: shop-lab-pg.xxxxxxxx.ap-south-1.rds.amazonaws.com
+  # The secret RDS made for its password.
   rdsSecretArn: arn:aws:secretsmanager:ap-south-1:123456789012:secret:rds!db-xxxxxxxx
+  # Redis hostname.
   redisHost: master.shop-lab-redis.xxxxxx.aps1.cache.amazonaws.com
+  # SQS queue URL.
   sqsQueueUrl: https://sqs.ap-south-1.amazonaws.com/123456789012/shop-lab-order-events
+  # SNS topic ID.
   snsTopicArn: arn:aws:sns:ap-south-1:123456789012:shop-lab-order-notifications
+  # S3 bucket name.
   s3Bucket: shop-lab-orders-123456789012
+  # HTTPS certificate ID.
   certificateArn: arn:aws:acm:ap-south-1:123456789012:certificate/xxxxxxxx

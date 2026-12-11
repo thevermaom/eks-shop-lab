@@ -1,12 +1,28 @@
 <!DOCTYPE html>
+{#
+  The cart web page, served by the cart service at https://shop.omverma.trade/api/cart.
+  Flask fills in the double-curly-brace parts before sending it (catalog = products, ttl = cache seconds).
+  Comments in this curly-brace-hash style are removed by Flask and never reach the browser.
+
+  How the page works:
+    - The products come from the server (CATALOG in app.py) and are drawn as cards.
+    - Every button calls the cart API with fetch() (no page reload) and redraws the cart from the reply.
+    - The badge shows where the cart came from: Redis (cache) or RDS (database), with a countdown
+      to when the cached copy expires.
+    - Checkout asks the cart service to create an order, then opens the order's payment page.
+#}
 <html lang="en">
 <head>
+{# Text encoding, and make the page fit phone screens. #}
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shop lab</title>
 <style>
+  /* ---- Colours used everywhere: background, text, muted text, card, borders, pink accent, green ---- */
   :root{--bg:#dff1f7;--ink:#06222e;--mut:#4a6672;--card:#fff;--line:#c4e0ea;--hot:#ff2e7e;--hotd:#d81b63;--ok:#0f8a5f}
+  /* Sizes include padding and borders; boxes may shrink below their content's width (stops overflow). */
   *{box-sizing:border-box;min-width:0}
+  /* ---- Page and top bar ---- */
   body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
   header{background:var(--ink);color:#fff}
   .bar{max-width:1100px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -14,11 +30,13 @@
   .brand span{color:var(--hot)}
   .who{display:flex;align-items:center;gap:8px;font-size:14px}
   .who input{width:96px;min-height:36px;border-radius:8px;border:0;padding:0 10px;font:inherit}
+  /* ---- Layout: one column on phones; products + cart side by side on wide screens (cart stays in view) ---- */
   main{max-width:1100px;margin:0 auto;padding:24px 20px 60px;display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
   @media(min-width:900px){main{grid-template-columns:minmax(0,1fr) 400px;align-items:start}.cart{position:sticky;top:20px}}
   h1{font-size:28px;margin:0 0 4px;letter-spacing:-.02em}
   h2{font-size:20px;margin:0}
   .muted{color:var(--mut);margin:0 0 18px;font-size:15px}
+  /* ---- Product cards: as many per row as fit, each at least 200px wide; lift slightly on hover ---- */
   .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
   .prod{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;transition:transform .15s,box-shadow .15s}
   .prod:hover{transform:translateY(-3px);box-shadow:0 10px 24px rgba(6,34,46,.10)}
@@ -27,15 +45,18 @@
   .info{padding:14px 16px 16px;display:flex;flex-direction:column;gap:10px;flex:1}
   .name{font-weight:700}
   .price{font-size:18px;font-weight:700}
+  /* ---- Buttons: at least 44px tall (easy to tap), shrink a little when pressed, faded when disabled ---- */
   button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid transparent;min-height:44px;padding:0 16px;font-weight:600;transition:background .15s,transform .05s}
   button:active{transform:scale(.97)}
   button:disabled{opacity:.5;cursor:default}
   button:focus-visible,input:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
   .add{background:var(--ink);color:#fff;margin-top:auto}
   .add:hover{background:#0d3a4c}
+  /* ---- The cart panel ---- */
   .cart{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
   .cart-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
   .count{background:var(--bg);border-radius:999px;padding:2px 10px;font-size:14px;font-weight:600}
+  /* ---- Cache badge: pink for Redis, dark for RDS, with a bar that shrinks as the cache copy ages ---- */
   .src{border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:12px;background:#eef8fb}
   .src b{display:inline-block;padding:1px 8px;border-radius:999px;color:#fff;margin-right:6px}
   .src.redis b{background:var(--hot)}.src.rds b{background:var(--ink)}
@@ -43,6 +64,7 @@
   .meter i{display:block;height:100%;background:var(--hot);transition:width 1s linear}
   .src.rds .meter i{background:var(--ink)}
   .linkbtn{background:none;border:0;min-height:auto;padding:0;color:var(--hotd);text-decoration:underline;font-weight:600}
+  /* ---- One cart line: name | minus/qty/plus | line total + Remove ---- */
   .row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:12px 0;border-bottom:1px solid #e6f1f5}
   .row .n{font-weight:600}
   .row .u{font-size:13px;color:var(--mut)}
@@ -53,32 +75,38 @@
   .del{background:none;min-height:auto;padding:2px 0;color:var(--mut);font-size:13px;display:flex;align-items:center;gap:4px}
   .del:hover{color:var(--hotd)}
   .del svg{width:14px;height:14px}
+  /* ---- Empty-cart message, total, and the Clear / Checkout buttons ---- */
   .empty{text-align:center;color:var(--mut);padding:28px 0}
   .tot{display:flex;justify-content:space-between;font-size:20px;font-weight:800;padding:14px 0}
   .actions{display:flex;gap:10px}
   .pay{flex:1;background:var(--hot);color:#fff}
   .pay:hover{background:var(--hotd)}
   .clear{background:#fff;border-color:var(--line);color:var(--ink)}
+  /* ---- Toasts: short messages that pop up at the bottom and disappear (red = error) ---- */
   .toasts{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;z-index:9;width:min(92vw,420px)}
   .toast{background:var(--ink);color:#fff;border-radius:12px;padding:12px 16px;font-size:15px;box-shadow:0 8px 24px rgba(0,0,0,.2);animation:in .2s ease-out}
   .toast.err{background:#b3123f}
   @keyframes in{from{opacity:0;transform:translateY(8px)}}
+  /* People who turned off animations in their system settings get none here either. */
   @media(prefers-reduced-motion:reduce){.prod,.toast,.meter i{transition:none;animation:none}}
 </style>
 </head>
 <body>
+{# Top bar: shop name, and the user whose cart this is (change it to try another cart). #}
 <header><div class="bar">
   <div class="brand">Shop<span>lab</span></div>
   <label class="who" for="user">Shopping as <input id="user" value="u1" autocomplete="off"></label>
 </div></header>
 
 <main>
+  {# Left: product cards. The JavaScript below fills the empty "products" grid. #}
   <section>
     <h1>Products</h1>
     <p class="muted">Every change is saved to the database first, then cached in Redis for {{ ttl }} seconds.</p>
     <div class="grid" id="products"></div>
   </section>
 
+  {# Right: the cart. aria-live makes screen readers announce changes. The JavaScript fills it in. #}
   <aside class="cart" aria-live="polite">
     <div class="cart-head"><h2>Your cart</h2><span class="count" id="count">0 items</span></div>
     <div class="src" id="src" hidden></div>
@@ -90,10 +118,12 @@
     </div>
   </aside>
 </main>
+{# Where toast messages appear. #}
 <div class="toasts" id="toasts"></div>
 
 <script>
 {
+  // The products and the cache time, written into the page by Flask (tojson makes a safe JavaScript object).
   const CATALOG = {{ catalog | tojson }};
   const TTL = {{ ttl }};
   // Simple drawings for each product (kept inline: no image files to host)
@@ -102,14 +132,22 @@
     mug: '<svg viewBox="0 0 96 96"><path d="M22 30h40v38a12 12 0 0 1-12 12H34a12 12 0 0 1-12-12z" fill="#ff2e7e"/><path d="M62 38h6a10 10 0 0 1 0 20h-6" fill="none" stroke="#ff2e7e" stroke-width="7"/><rect x="22" y="26" width="40" height="8" rx="3" fill="#d81b63"/><path d="M34 12c-4 5 4 7 0 12M46 12c-4 5 4 7 0 12" stroke="#8fb9c8" stroke-width="3" fill="none" stroke-linecap="round"/></svg>',
     tshirt: '<svg viewBox="0 0 96 96"><path d="M34 14l-22 12 8 16 8-4v42h40V38l8 4 8-16-22-12c-2 6-8 10-14 10s-12-4-14-10z" fill="#06222e"/><path d="M38 50h20" stroke="#ff2e7e" stroke-width="5" stroke-linecap="round"/></svg>',
   };
+  // A small bin icon for the Remove buttons.
   const TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 
+  // Shortcut: $('total') finds the element with id="total".
   const $ = id => document.getElementById(id);
+  // Escape text before putting it into HTML, so a name like <b> shows as text instead of becoming HTML.
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // Paise to a rupee label: 29900 -> "₹299.00".
   const rupees = p => '₹' + (p / 100).toFixed(2);
+  // The API address for the current user, e.g. /api/cart/u1 (u1 if the box is empty).
   const base = () => '/api/cart/' + encodeURIComponent($('user').value.trim() || 'u1');
+  // Page state: the last cart received, seconds left on the cache copy, the countdown timer,
+  // and whether a request is in progress.
   let cart = {items: []}, left = 0, timer = null, busy = false;
 
+  // Show a short message at the bottom for 2.6 seconds (red if err is true).
   function toast(msg, err) {
     const t = document.createElement('div');
     t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
@@ -118,17 +156,25 @@
 
   // Calls the API; every write comes back with the fresh cart (read from RDS, re-cached in Redis)
   async function api(method, path, body) {
+    // Ignore clicks while a request is already running (stops double-adds).
     if (busy) return null;
+    // Disable every button until the request finishes.
     busy = true; document.querySelectorAll('button').forEach(b => b.disabled = true);
     try {
+      // Send the request, with the body as JSON if there is one.
       const r = await fetch(base() + path, {method, headers: {'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined});
+      // Read the JSON reply ({} if it isn't JSON).
       const d = await r.json().catch(() => ({}));
+      // Error status: show the server's error message.
       if (!r.ok) { toast(d.error || 'Something went wrong', true); return null; }
       return d;
+    // The request didn't get through at all.
     } catch (e) { toast('Network error', true); return null; }
+    // Either way: re-enable buttons and redraw.
     finally { busy = false; document.querySelectorAll('button').forEach(b => b.disabled = false); render(); }
   }
 
+  // Draw one card per product (picture, name, price, Add button). data-add remembers which product.
   function renderProducts() {
     $('products').innerHTML = Object.entries(CATALOG).map(([sku, p]) => `
       <article class="prod"><div class="art">${ART[sku] || ''}</div>
@@ -136,59 +182,80 @@
         <button class="add" type="button" data-add="${esc(sku)}">Add to cart</button></div></article>`).join('');
   }
 
+  // Draw the cache badge: where the cart came from, and the countdown.
   function renderSource() {
+    // Nothing loaded yet: hide the badge.
     const s = $('src'); if (!cart.source) { s.hidden = true; return; }
+    // Colour it by source (CSS classes .redis / .rds).
     s.hidden = false; s.className = 'src ' + cart.source;
+    // How full the countdown bar is, in percent.
     const pct = Math.max(0, left) / TTL * 100;
+    // First sentence depends on the source...
     const head = cart.source === 'redis'
       ? `<b>Redis</b>Served from the cache.`
       : `<b>RDS</b>Loaded from the database and cached again.`;
+    // ...the second on whether the cached copy has expired yet (then offer a reload, which will be a cache miss).
     const tail = left > 0
       ? ` Cache copy expires in <strong>${left}s</strong>.`
       : ` Cache copy expired: <button class="linkbtn" type="button" id="refresh">reload from RDS</button>`;
     s.innerHTML = head + tail + `<div class="meter"><i style="width:${pct}%"></i></div>`;
+    // Hook up the reload link if it's showing.
     const rb = $('refresh'); if (rb) rb.onclick = load;
   }
 
+  // Draw the cart: item count, total, one line per item, and enable/disable the buttons.
   function render() {
     const items = cart.items || [];
+    // Total number of things (2 mugs + 1 book = 3).
     const n = items.reduce((a, i) => a + i.qty, 0);
     $('count').textContent = n + (n === 1 ? ' item' : ' items');
     $('total').textContent = rupees(cart.total_paise || 0);
+    // Each line has: name + unit price | minus, qty, plus (data-to = the new quantity) | line total + Remove.
+    // No items: show the empty message instead.
     $('rows').innerHTML = items.length ? items.map(i => `
       <div class="row">
         <div><div class="n">${esc((CATALOG[i.sku] || {}).name || i.sku)}</div><div class="u">${rupees(i.price_paise)} each</div></div>
         <div class="step"><button type="button" data-qty="${esc(i.sku)}" data-to="${i.qty - 1}" aria-label="One less">−</button><span>${i.qty}</span><button type="button" data-qty="${esc(i.sku)}" data-to="${i.qty + 1}" aria-label="One more" ${i.qty >= 99 ? 'disabled' : ''}>+</button></div>
         <div class="lt"><strong>${rupees(i.qty * i.price_paise)}</strong><button class="del" type="button" data-del="${esc(i.sku)}">${TRASH}Remove</button></div>
       </div>`).join('') : '<div class="empty">Your cart is empty.<br>Add something from the products.</div>';
+    // Nothing to check out or clear in an empty cart.
     $('checkout').disabled = busy || !items.length;
     $('clear').disabled = busy || !items.length;
     renderSource();
   }
 
+  // Store a cart the server sent back, restart the 1-second countdown, and redraw.
   function setCart(d) {
     if (!d) return;
+    // ttl_left comes from Redis; ?? TTL = use the full time if it's missing.
     cart = d; left = d.ttl_left ?? TTL;
     clearInterval(timer);
     timer = setInterval(() => { left--; renderSource(); if (left <= 0) clearInterval(timer); }, 1000);
     render();
   }
 
+  // Fetch the cart (GET /api/cart/<user>): a Redis hit or an RDS miss.
   async function load() { setCart(await api('GET', '')); }
 
+  // One click handler for every button on the page; it looks at which button was clicked.
   document.addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b || b.disabled) return;
+    // "Add to cart": POST /items with quantity 1.
     if (b.dataset.add) {
       const d = await api('POST', '/items', {sku: b.dataset.add, qty: 1});
       if (d) { setCart(d); toast(CATALOG[b.dataset.add].name + ' added'); }
+    // Minus / plus: PUT /items/<sku> with the new quantity (0 removes it).
     } else if (b.dataset.qty) {
       const d = await api('PUT', '/items/' + encodeURIComponent(b.dataset.qty), {qty: +b.dataset.to});
       if (d) { setCart(d); if (+b.dataset.to === 0) toast('Item removed'); }
+    // Remove: DELETE /items/<sku>.
     } else if (b.dataset.del) {
       const d = await api('DELETE', '/items/' + encodeURIComponent(b.dataset.del));
       if (d) { setCart(d); toast((CATALOG[b.dataset.del] || {}).name + ' removed'); }
+    // Clear cart: DELETE the whole cart.
     } else if (b.id === 'clear') {
       const d = await api('DELETE', ''); if (d) { setCart(d); toast('Cart cleared'); }
+    // Checkout: POST /checkout (cart calls the order service), then go to the order's payment page.
     } else if (b.id === 'checkout') {
       b.textContent = 'Creating order…';
       const o = await api('POST', '/checkout');
@@ -196,8 +263,10 @@
       else b.textContent = 'Checkout and pay';
     }
   });
+  // Changing the user name loads that user's cart.
   $('user').addEventListener('change', load);
 
+  // On page load: draw the products, draw an empty cart, then fetch the real cart.
   renderProducts(); render(); load();
 }
 </script>

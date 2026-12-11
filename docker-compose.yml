@@ -1,4 +1,4 @@
-# LOCAL TEST: the two services + Postgres + Redis on your laptop. Costs nothing.
+# LOCAL TEST: the two services + Postgres + Redis on your laptop. Costs nothing. (Optional for this lab.)
 #
 #   docker compose up --build
 #   http://localhost:8001/api/cart        cart page
@@ -15,62 +15,90 @@
 # container (~600 MB total), no data volume (data is thrown away by `docker compose down`), and
 # one gunicorn process per app instead of two. When you're done: docker compose down
 
+# A reusable block of settings (a YAML "anchor" named small); "<<: *small" below pastes it in.
 x-small: &small
+  # Don't restart containers automatically if they stop.
   restart: "no"
 
+# The containers to run.
 services:
+  # The database (stands in for RDS).
   postgres:
     <<: *small
+    # Small PostgreSQL 17 image.
     image: postgres:17-alpine
+    # Settings the image reads on first start: create database "shop" with this user and password.
     environment:
       POSTGRES_DB: shop
       POSTGRES_USER: shopadmin
-      POSTGRES_PASSWORD: local-only-password   # local container only, never used in AWS
-    # small Postgres: fewer connections and buffers than the defaults
+      # Local container only, never used in AWS.
+      POSTGRES_PASSWORD: local-only-password
+    # Small Postgres: fewer connections and buffers than the defaults.
     command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=30"]
-    tmpfs: ["/var/lib/postgresql/data"]        # in memory: fast, nothing written to disk, gone on down
+    # Keep data in memory: fast, nothing written to disk, gone on `docker compose down`.
+    tmpfs: ["/var/lib/postgresql/data"]
+    # Never use more than 192 MB of RAM.
     mem_limit: 192m
+    # How Docker checks it's ready: run pg_isready every 2 s, up to 30 times.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U shopadmin -d shop"]
       interval: 2s
       retries: 30
 
+  # The cache (stands in for ElastiCache).
   redis:
     <<: *small
     image: redis:7-alpine
+    # No saving to disk, at most 32 MB of data.
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "32mb"]
     mem_limit: 64m
 
+  # The cart service, built from this repo.
   cart:
     <<: *small
     mem_limit: 160m
+    # Same as the Dockerfile's command but with 1 process instead of 2 (saves memory).
     command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "--access-logfile", "-", "app:app"]
+    # Build the image from the repo root with the cart Dockerfile.
     build: { context: ., dockerfile: services/cart/Dockerfile }
+    # Settings for the app. "&db" names this block so the order service can reuse it.
     environment: &db
+      # "postgres" = the container above (compose gives each container a DNS name).
       DB_HOST: postgres
       DB_NAME: shop
       DB_USER: shopadmin
       DB_PASSWORD: local-only-password
+      # Local Postgres has no TLS.
       DB_SSLMODE: disable
+      # Plain redis:// locally (AWS uses rediss:// with TLS).
       REDIS_URL: redis://redis:6379/0
       CART_TTL: "60"
-      ORDER_URL: http://order:8000     # in EKS: http://order-service.shop.svc.cluster.local
+      # How cart reaches order locally. In EKS: http://order-service.shop.svc.cluster.local
+      ORDER_URL: http://order:8000
+    # Make the container's port 8000 reachable on your laptop at localhost:8001.
     ports: ["8001:8000"]
+    # Start only after Postgres is healthy and Redis has started.
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
 
+  # The order service.
   order:
     <<: *small
     mem_limit: 192m
     command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "--access-logfile", "-", "app:app"]
     build: { context: ., dockerfile: services/order/Dockerfile }
     environment:
+      # Reuse the database settings from the cart service above.
       <<: *db
+      # Used to build the pay link.
       PUBLIC_BASE_URL: http://localhost:8002
+      # Read from .env if present; ${X:-default} means "X, or the default if X is empty".
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-local-test-secret}
+      # ${X-default} (no colon) means "default only if X is not set at all", so an empty value stays empty.
       RAZORPAY_MODE: ${RAZORPAY_MODE-offline}
+    # Reachable at localhost:8002.
     ports: ["8002:8000"]
     depends_on:
       postgres: { condition: service_healthy }

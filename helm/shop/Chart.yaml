@@ -1,6 +1,13 @@
+# Chart.yaml: the Helm chart's ID card. (A "chart" is a package of Kubernetes files with settings.)
+# Chart format version (v2 = Helm 3).
 apiVersion: v2
+# The chart's name.
 name: shop
+# What it installs.
 description: Cart and Order services (+ SQS worker) for the EKS shop lab
+# "application" = installs an app (as opposed to a library of helpers).
 type: application
+# The chart's own version.
 version: 0.1.0
+# The app's version (informational; the real image version is image.tag in values.yaml).
 appVersion: "0.1.0"

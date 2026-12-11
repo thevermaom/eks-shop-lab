@@ -1,5 +1,11 @@
+# Python libraries the order service and worker need. "~=3.1" means "3.1 or any newer 3.x".
+# Flask: the web framework.
 Flask~=3.1
+# gunicorn: the production web server.
 gunicorn~=23.0
+# psycopg: the PostgreSQL driver with connection pooling.
 psycopg[binary,pool]~=3.2
+# boto3: the AWS SDK, for S3, SQS and SNS.
 boto3~=1.35
+# requests: HTTP client, used to call the real Razorpay API.
 requests~=2.32

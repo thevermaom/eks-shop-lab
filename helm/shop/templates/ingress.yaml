@@ -3,44 +3,63 @@
 #
 #   https://shop.omverma.trade/api/cart...  → cart-service  → cart pods
 #   https://shop.omverma.trade/order...     → order-service → order pods
+#   https://shop.omverma.trade/             → 302 to /api/cart
 #   http://...                              → 301 to https
+#
+# An Ingress is a set of HTTP routing rules (host + path → Service). The "annotations" are extra
+# settings the AWS Load Balancer Controller reads to configure the ALB.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: shop
   annotations:
-    alb.ingress.kubernetes.io/scheme: internet-facing        # public ALB in subnets tagged kubernetes.io/role/elb
-    alb.ingress.kubernetes.io/target-type: ip                # traffic goes straight to pod IPs
+    # Public ALB, placed in the subnets tagged kubernetes.io/role/elb.
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    # Send traffic straight to pod IPs (not through the nodes).
+    alb.ingress.kubernetes.io/target-type: ip
+    # The ALB's name in AWS.
     alb.ingress.kubernetes.io/load-balancer-name: shop-lab
+    # Listen on port 80 (HTTP) and 443 (HTTPS).
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    # Redirect every HTTP request to HTTPS.
     alb.ingress.kubernetes.io/ssl-redirect: '443'
+    # The certificate the ALB shows browsers (HTTPS ends at the ALB).
     alb.ingress.kubernetes.io/certificate-arn: {{ required "aws.certificateArn is required" .Values.aws.certificateArn | quote }}
+    # Only allow modern TLS versions (1.2 and 1.3).
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    # Which client IP addresses may connect (everyone, from values.yaml).
     alb.ingress.kubernetes.io/inbound-cidrs: {{ .Values.inboundCidrs | quote }}
-    # rolling updates and the pod-delete demo: stop sending to a removed pod after 15 s, check often
+    # Rolling updates and the pod-delete demo: stop sending to a removed pod after 15 s...
     alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=15
+    # ...and check pod health every 5 s, timing out after 3 s, healthy after 2 passes.
     alb.ingress.kubernetes.io/healthcheck-interval-seconds: '5'
     alb.ingress.kubernetes.io/healthcheck-timeout-seconds: '3'
     alb.ingress.kubernetes.io/healthy-threshold-count: '2'
+    # AWS tag on the ALB.
     alb.ingress.kubernetes.io/tags: project=shop-lab
-    # https://shop.omverma.trade/ itself has no app: the ALB redirects it to the cart page
+    # https://shop.omverma.trade/ itself has no app: the ALB redirects it to the cart page.
     alb.ingress.kubernetes.io/actions.root-redirect: >
       {"type":"redirect","redirectConfig":{"path":"/api/cart","statusCode":"HTTP_302"}}
 spec:
+  # Handled by the AWS Load Balancer Controller (class "alb").
   ingressClassName: alb
   rules:
+    # Requests for this host name...
     - host: {{ .Values.host }}
       http:
         paths:
+          # ...whose path starts with /api/cart go to cart-service...
           - path: /api/cart
             pathType: Prefix
             backend:
               service: { name: cart-service, port: { name: http } }
+          # ...paths starting with /order go to order-service...
           - path: /order
             pathType: Prefix
             backend:
               service: { name: order-service, port: { name: http } }
+          # ...and exactly "/" uses the redirect action above (an ALB action, not a real Service).
           - path: /
             pathType: Exact
             backend:
-              service: { name: root-redirect, port: { name: use-annotation } }   # ALB action, not a real Service
+              service: { name: root-redirect, port: { name: use-annotation } }

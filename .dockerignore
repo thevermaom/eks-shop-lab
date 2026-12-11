@@ -1,8 +1,13 @@
+# Files Docker leaves out when it sends the repo to the image builder (smaller, faster, no secrets).
+# Git history.
 .git
+# Infrastructure code, Helm charts, docs and scripts: not needed inside the app images.
 terraform
 helm
 docs
 scripts
+# Python's compiled cache files.
 **/__pycache__
 **/*.pyc
+# Local secrets file, if any.
 .env

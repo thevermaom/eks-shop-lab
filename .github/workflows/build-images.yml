@@ -6,79 +6,111 @@
 #
 # Repo variable AWS_ROLE_ARN (Settings → Secrets and variables → Actions → Variables) holds the role ARN:
 #   gh variable set AWS_ROLE_ARN --body "$(terraform -chdir=terraform output -raw github_actions_role_arn)"
+
+# The workflow's name, shown in the Actions tab.
 name: build-images
 
+# When it runs.
 on:
+  # On a push...
   push:
+    # ...to the main branch...
     branches: [main]
+    # ...but only if one of these paths changed (editing the README doesn't rebuild images).
     paths:
       - "services/**"
       - "db/**"
       - ".github/workflows/build-images.yml"
+  # Also allow starting it by hand.
   workflow_dispatch:
 
+# What the job's GitHub token may do.
 permissions:
-  id-token: write   # lets the job ask GitHub for an OIDC token to give to AWS
+  # Lets the job ask GitHub for an OIDC token to give to AWS.
+  id-token: write
+  # Read the repo's code.
   contents: read
 
+# Never run two builds of the same branch at once; queue the second instead of cancelling the first.
 concurrency:
   group: build-images-${{ github.ref }}
   cancel-in-progress: false
 
+# Variables available to every step.
 env:
   AWS_REGION: ap-south-1
 
+# The work to do.
 jobs:
   build:
+    # Job name, e.g. "build cart".
     name: build ${{ matrix.service }}
+    # Run on a fresh Linux machine provided by GitHub.
     runs-on: ubuntu-latest
+    # "Matrix": run this job twice in parallel, once with service=cart and once with service=order.
     strategy:
       matrix:
         service: [cart, order]
     steps:
+      # 1. Download the repo's code onto the machine.
       - uses: actions/checkout@v4
 
+      # 2. The first 7 characters of the commit ID become the image tag (e.g. 8fddd97).
       - name: Short SHA is the image tag
         id: tag
         run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
+      # 3. Log in to AWS: show GitHub's OIDC token to AWS and get 1-hour credentials for the role.
       - name: AWS credentials from GitHub OIDC (no stored keys)
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # 4. Log Docker in to our ECR registry.
       - name: Log in to ECR
         id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # ECR tags are immutable: if this commit was already built (e.g. a re-run), skip instead of failing.
+      # 5. ECR tags are immutable: if this commit was already built (e.g. a re-run), skip instead of failing.
       - name: Already built?
         id: exists
         run: |
+          # Ask ECR whether an image with this tag exists (output thrown away; only success/failure matters).
           if aws ecr describe-images --repository-name "shop-lab/${{ matrix.service }}" \
                --image-ids imageTag="${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
+            # It exists: remember that, and note it in the run's summary page.
             echo "found=true" >> "$GITHUB_OUTPUT"
             echo "shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }} already in ECR, skipping build" >> "$GITHUB_STEP_SUMMARY"
           else
+            # It doesn't: the next steps will build it.
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # 6. Set up Docker Buildx (the modern image builder). Only if we need to build.
       - uses: docker/setup-buildx-action@v3
         if: steps.exists.outputs.found == 'false'
 
+      # 7. Build the image and push it to ECR.
       - name: Build and push
         if: steps.exists.outputs.found == 'false'
         uses: docker/build-push-action@v6
         with:
-          context: .                                       # repo root: Dockerfiles copy shared code + db/schema.sql
+          # Build from the repo root: the Dockerfiles copy shared code + db/schema.sql.
+          context: .
+          # Which Dockerfile (services/cart/Dockerfile or services/order/Dockerfile).
           file: services/${{ matrix.service }}/Dockerfile
-          platforms: linux/amd64                           # EKS nodes are t3.medium (x86_64)
+          # EKS nodes are t3.medium (x86_64), so build for that.
+          platforms: linux/amd64
+          # Upload when done.
           push: true
+          # Full image name, e.g. <account>.dkr.ecr.ap-south-1.amazonaws.com/shop-lab/cart:8fddd97
           tags: ${{ steps.ecr.outputs.registry }}/shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }}
+          # Reuse unchanged layers from earlier builds (GitHub's cache), so rebuilds take seconds.
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
+      # 8. Write what was pushed, and the deploy command, to the run's summary page.
       - name: Summary
         if: steps.exists.outputs.found == 'false'
         run: |

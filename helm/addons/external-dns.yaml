@@ -1,12 +1,16 @@
+# Settings for the ExternalDNS Helm chart.
 # ExternalDNS → Cloudflare: for every Ingress host under omverma.trade it creates
 #   CNAME shop.omverma.trade → <ALB DNS name>   (+ a TXT ownership note)
 # and deletes them again when the host goes away.
 #
 # The Cloudflare token comes from Secrets Manager (shop/cloudflare) through External Secrets:
 # helm/shop/templates/externalsecrets.yaml writes Secret cloudflare-api-token in this namespace.
+
+# Which DNS provider to update.
 provider:
   name: cloudflare
 
+# Environment variable CF_API_TOKEN = the apiToken key of the Kubernetes Secret cloudflare-api-token.
 env:
   - name: CF_API_TOKEN
     valueFrom:
@@ -14,22 +18,30 @@ env:
         name: cloudflare-api-token
         key: apiToken
 
+# Where to find host names: Ingress objects.
 sources:
   - ingress
 
+# Never touch any other domain.
 domainFilters:
-  - omverma.trade          # never touch any other domain
+  - omverma.trade
 
-policy: sync               # create AND delete its own records
+# "sync" = create AND delete its own records (not just create).
+policy: sync
+# Check for changes every minute.
 interval: 1m
 
+# Keep track of which records it owns with TXT records...
 registry: txt
-txtOwnerId: shop-lab       # only manages records carrying this owner note
+# ...marked with this owner ID; it only manages records carrying this note.
+txtOwnerId: shop-lab
+# Name format of those TXT records, e.g. _extdns-cname.shop.omverma.trade.
 txtPrefix: "_extdns-%{record_type}."
 
 # Records are "DNS only" (grey cloud): the browser talks to the ALB directly and the ALB serves
 # the ACM certificate for *.omverma.trade.
 
+# Tiny CPU/memory budget.
 resources:
   requests: { cpu: 10m, memory: 32Mi }
   limits: { memory: 64Mi }
