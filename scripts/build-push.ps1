@@ -1,12 +1,12 @@
 <#
-  Builds the images with the GitHub Actions workflow (.github/workflows/build-images.yml) and waits for it.
-  A push to main that changes services/ or db/ already starts the build by itself; this script is for
-  building on demand and getting the tag back.
+  Builds and deploys with the GitHub Actions workflow (.github/workflows/build-images.yml) and waits for it.
+  A push to main that changes services/ or db/ already starts it by itself; this script is for
+  running it on demand and getting the tag back.
 
     .\scripts\build-push.ps1
 
-  Needs: gh CLI logged in, local main pushed to GitHub.
-  Prints the helm command for the image tag (= first 7 characters of the commit SHA on main).
+  Needs: gh CLI logged in, local main pushed to GitHub, and the shop release installed once by hand
+  (the workflow's deploy job only upgrades it). Image tag = first 7 characters of the commit SHA on main.
 #>
 
 # Stop at the first error.
@@ -26,7 +26,7 @@ if ($local -ne $remote) { Write-Warning "Local main ($($local.Substring(0,7))) d
 $tag = $remote.Substring(0, 7)
 
 # Start the workflow by hand on main.
-Write-Host "Starting workflow build-images on main (tag $tag)" -ForegroundColor Cyan
+Write-Host "Starting workflow build-and-deploy on main (tag $tag)" -ForegroundColor Cyan
 gh workflow run build-images.yml --ref main
 if ($LASTEXITCODE -ne 0) { throw 'gh workflow run failed' }
 
@@ -42,9 +42,8 @@ if (-not $runId) { throw 'Could not find the workflow run: check the Actions tab
 
 # Show the run's progress live until it finishes; fail if the build failed.
 gh run watch $runId --exit-status
-if ($LASTEXITCODE -ne 0) { throw "Build failed: gh run view $runId --log-failed" }
+if ($LASTEXITCODE -ne 0) { throw "Build or deploy failed: gh run view $runId --log-failed" }
 
-# Print the command that deploys this version.
-Write-Host "`nImages shop-lab/cart:$tag and shop-lab/order:$tag are in ECR." -ForegroundColor Green
-Write-Host "Deploy this version:" -ForegroundColor Green
-Write-Host "  helm upgrade --install shop helm/shop -n shop --create-namespace -f helm/shop/values-aws.yaml --set image.tag=$tag"
+# The workflow's deploy job already rolled this tag out (if the shop release was installed).
+Write-Host "`nImages shop-lab/cart:$tag and shop-lab/order:$tag are in ECR and deployed to EKS." -ForegroundColor Green
+Write-Host "  kubectl get pods -n shop"

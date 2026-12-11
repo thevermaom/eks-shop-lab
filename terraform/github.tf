@@ -4,6 +4,7 @@
 #                                                                                         │ may ONLY push to
 #                                                                                         ▼
 #                                                              ECR shop-lab/cart, shop-lab/order
+#                                                              + helm upgrade in EKS (access entry, eks.tf)
 #
 # GitHub signs a short-lived token saying "this is repo X, branch Y". AWS checks the signature with the
 # account's OIDC provider for token.actions.githubusercontent.com and the conditions below, then hands
@@ -65,6 +66,13 @@ data "aws_iam_policy_document" "github_push" {
     ]
     # Only on our two repositories (cart and order). The "for" builds a list of their ARNs.
     resources = [for r in aws_ecr_repository.app : r.arn]
+  }
+  # Deploy job: `aws eks update-kubeconfig` reads the cluster's endpoint and certificate.
+  # What the role may do INSIDE the cluster is set by its access entry in eks.tf, not here.
+  statement {
+    sid       = "EksDescribe"
+    actions   = ["eks:DescribeCluster"]
+    resources = [module.eks.cluster_arn]
   }
 }
 

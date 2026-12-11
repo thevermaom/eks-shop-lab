@@ -35,6 +35,24 @@ module "eks" {
   # Whoever runs terraform apply becomes cluster admin (that's you).
   enable_cluster_creator_admin_permissions = true
 
+  # The GitHub Actions role (github.tf) may run `helm upgrade` for the deploy job.
+  access_entries = {
+    github_actions = {
+      principal_arn = aws_iam_role.github_actions.arn
+      policy_associations = {
+        # "Edit" = the Kubernetes edit ClusterRole: create/change Deployments, Services, ConfigMaps, Secrets
+        # (where Helm keeps its release records), Ingresses and, through External Secrets' aggregated
+        # rules, ExternalSecrets/ClusterSecretStores. It can NOT change RBAC, nodes or namespaces, so it is
+        # not cluster admin. Scope is "cluster", not "namespace": the chart has a ClusterSecretStore, which
+        # lives outside any namespace.
+        edit = {
+          policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
+          access_scope = { type = "cluster" }
+        }
+      }
+    }
+  }
+
   # Put the cluster in our VPC.
   vpc_id = module.vpc.vpc_id
   # Where nodes and pod IPs live: the private subnets.

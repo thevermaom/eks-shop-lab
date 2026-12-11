@@ -41,7 +41,7 @@ ALB (public subnets, HTTPS with ACM *.omverma.trade, HTTP→HTTPS redirect)
 | `db/schema.sql` | Tables `cart_items`, `orders` (applied automatically at start-up) |
 | `helm/shop/` | The app chart: Deployments, ClusterIP Services, Ingress, ExternalSecrets, PDBs |
 | `helm/addons/` | Values for External Secrets, AWS Load Balancer Controller, ExternalDNS |
-| `.github/workflows/build-images.yml` | CI: builds both images and pushes them to ECR on every push to main (GitHub OIDC, no stored keys) |
+| `.github/workflows/build-images.yml` | CI/CD: on every push to main, builds both images, pushes them to ECR, then `helm upgrade`s the cluster to the new tag (GitHub OIDC, no stored keys) |
 | `scripts/` | `local-test`, `set-secrets`, `install-addons`, `build-push`, `helm-values`, `demo` |
 | `docs/demo-logs/` | Output of the demo run |
 
@@ -127,6 +127,7 @@ ExternalDNS shows `CreateContainerConfigError` until step 5 creates its token Se
 
 ```
 git push → .github/workflows/build-images.yml → OIDC → role shop-lab-github-actions → ECR shop-lab/{cart,order}:<sha7>
+                                                                                    → helm upgrade shop (after step 5)
 ```
 
 One-time: tell the workflow which role to assume (a repo *variable*, not a secret: an ARN is not a credential).
@@ -145,12 +146,21 @@ characters of the commit SHA. To build on demand and wait for it:
 Re-running a commit that is already in ECR skips the build (ECR tags are immutable). Logs: the
 repo's Actions tab, or `gh run view --log-failed`.
 
+Until step 5 has installed the app once, the workflow's **deploy** job fails with "release not found".
+That is expected: the first install has to come from your laptop, because it needs `values-aws.yaml`
+(account-specific, not in Git).
+
 ### 5. The app
 
 ```powershell
 .\scripts\helm-values.ps1       # writes helm/shop/values-aws.yaml from terraform output
 helm upgrade --install shop helm/shop -n shop --create-namespace -f helm/shop/values-aws.yaml --set image.tag=<sha>
 ```
+
+This first install is the only manual one. From then on, every push to `main` that changes `services/`
+or `db/` deploys itself: the workflow's deploy job runs `helm upgrade shop --reset-then-reuse-values
+--set image.tag=<sha7> --wait --rollback-on-failure`. It reuses the values above and only changes the
+tag. If the new pods don't become Ready within 5 minutes, Helm rolls back to the previous revision.
 
 Checks:
 

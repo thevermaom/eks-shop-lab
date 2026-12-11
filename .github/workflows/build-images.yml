@@ -1,14 +1,24 @@
-# Builds the cart and order images and pushes them to ECR, tagged with the commit SHA.
+# CI/CD: builds the cart and order images, pushes them to ECR tagged with the commit SHA (job "build"),
+# then rolls the new tag out to EKS with Helm (job "deploy").
+#
+#   push to main ─→ build cart ─┐
+#                 └→ build order ┴─→ deploy: helm upgrade shop --set image.tag=<sha7> --wait
+#                                            (fails → Helm rolls back to the previous revision)
 #
 # Runs on every push to main that touches the app code, or by hand (Actions tab → Run workflow,
 # or scripts/build-push.ps1). AWS access: GitHub OIDC → role shop-lab-github-actions (terraform/github.tf),
-# which may only push to the two ECR repos. No AWS keys are stored in this repo or its secrets.
+# which may push to the two ECR repos and, through an EKS access entry (terraform/eks.tf), edit workloads
+# in the cluster. No AWS keys are stored in this repo or its secrets.
 #
 # Repo variable AWS_ROLE_ARN (Settings → Secrets and variables → Actions → Variables) holds the role ARN:
 #   gh variable set AWS_ROLE_ARN --body "$(terraform -chdir=terraform output -raw github_actions_role_arn)"
+#
+# The deploy job UPGRADES an existing release; it never does the first install. Install once by hand
+# (README step 5): that first install stores the account-specific values (registry, RDS host, ARNs from
+# values-aws.yaml, which is not in Git). Every deploy after that reuses them and only changes image.tag.
 
 # The workflow's name, shown in the Actions tab.
-name: build-images
+name: build-and-deploy
 
 # When it runs.
 on:
@@ -39,6 +49,10 @@ concurrency:
 # Variables available to every step.
 env:
   AWS_REGION: ap-south-1
+  # The EKS cluster, Helm release and namespace the deploy job updates.
+  CLUSTER_NAME: shop-lab
+  RELEASE: shop
+  NAMESPACE: shop
 
 # The work to do.
 jobs:
@@ -110,9 +124,72 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-      # 8. Write what was pushed, and the deploy command, to the run's summary page.
+      # 8. Write what was pushed to the run's summary page.
       - name: Summary
         if: steps.exists.outputs.found == 'false'
+        run: echo "Pushed shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: deploy to EKS
+    # Start only after BOTH matrix builds succeeded: never deploy a tag that is missing from ECR.
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      # 1. The Helm chart lives in the repo (helm/shop), so check it out.
+      - uses: actions/checkout@v4
+
+      # 2. Same tag the build job used: the short commit SHA.
+      - name: Short SHA is the image tag
+        id: tag
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # 3. Same OIDC login as the build job, same role.
+      - name: AWS credentials from GitHub OIDC (no stored keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # 4. Pin Helm to the version used from the laptop, so both sides store releases the same way.
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.2
+
+      # 5. Write ~/.kube/config for the cluster. It calls `aws eks get-token` with the role's credentials;
+      #    the cluster lets the role in through its access entry (terraform/eks.tf).
+      - name: kubeconfig for ${{ env.CLUSTER_NAME }}
+        run: aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
+
+      # 6. The first install is done by hand (see the top of this file). Stop with a clear message if it's missing.
+      - name: Release exists?
         run: |
-          echo "Pushed shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Deploy: helm upgrade --install shop helm/shop -n shop -f helm/shop/values-aws.yaml --set image.tag=${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          if ! helm status "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1; then
+            echo "::error::Helm release $RELEASE not found in namespace $NAMESPACE. Do the first install by hand (README step 5), then re-run."
+            exit 1
+          fi
+
+      # 7. Roll out the new tag.
+      #    --reset-then-reuse-values: take the chart's current defaults, then the values the release was
+      #                               installed with (registry, RDS host, ARNs...), then the --set below.
+      #    --wait:                    wait until the new pods are Ready (readiness probes pass).
+      #    --rollback-on-failure:     if they never get Ready within the timeout, go back to the previous revision.
+      - name: helm upgrade
+        run: |
+          helm upgrade "$RELEASE" helm/shop -n "$NAMESPACE" \
+            --reset-then-reuse-values \
+            --set image.tag="${{ steps.tag.outputs.tag }}" \
+            --wait --timeout 5m \
+            --rollback-on-failure
+
+      # 8. What is running now, on the run's summary page.
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Deploy ${{ steps.tag.outputs.tag }}"
+            echo '```'
+            helm history "$RELEASE" -n "$NAMESPACE" --max 3 || true
+            echo
+            kubectl get deploy -n "$NAMESPACE" -o wide || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
