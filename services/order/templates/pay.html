@@ -52,7 +52,11 @@
   .line span:first-child{color:var(--mut)}
   .tot{display:flex;justify-content:space-between;font-weight:800;font-size:18px;padding-top:10px}
   /* document */
-  .drop{border:2px dashed var(--line);border-radius:12px;padding:18px;text-align:center;color:var(--mut);cursor:pointer;transition:border-color .15s,background .15s}
+  .drop{display:block;border:2px dashed var(--line);border-radius:12px;padding:14px;text-align:center;color:var(--mut);font-size:14px;cursor:pointer;transition:border-color .15s,background .15s}
+  .how{margin:0 0 14px;padding:0;list-style:none;display:grid;gap:6px;font-size:14px;color:var(--mut)}
+  .how li{display:flex;gap:8px}
+  .how li::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--hot);margin-top:8px}
+  .or{text-align:center;font-size:13px;color:var(--mut);margin:10px 0}
   .drop:hover,.drop.over{border-color:var(--hot);background:#fff5f9}
   .drop input{display:none}
   .doc{display:flex;align-items:center;gap:12px;background:#eef8fb;border-radius:12px;padding:12px;margin-top:12px}
@@ -110,13 +114,18 @@
     </section>
 
     <section class="card">
-      <h2>Order document</h2>
-      <p class="note" style="margin:0 0 12px">Stored in a private S3 bucket. Its key is saved on the order in RDS.</p>
+      <h2>Receipt for this order</h2>
+      <ul class="how">
+        <li>Saved as a file in a private S3 bucket, not public on the internet.</li>
+        <li>The order in the database remembers where the file is.</li>
+        <li>Press Open to get a download link that works for 5 minutes.</li>
+      </ul>
+      <button class="dark" id="gen" type="button" style="width:100%">Create receipt</button>
+      <div class="or">or attach your own file (invoice, photo, PDF)</div>
       <label class="drop" id="drop">
         <input type="file" id="file">
-        <span id="drop-t">Drop a file here or <u>choose one</u> (max 5 MB)</span>
+        <span id="drop-t">Drop it here or <u>choose a file</u> (max 5 MB)</span>
       </label>
-      <div class="row2"><button class="ghost" id="gen" type="button">Generate a receipt</button></div>
       <div class="doc hidden" id="doc">
         <svg viewBox="0 0 32 32" fill="none" stroke="#06222e" stroke-width="2"><path d="M8 3h11l6 6v20H8z"/><path d="M19 3v6h6M12 16h9M12 21h9"/></svg>
         <div style="flex:1"><b id="doc-n">document</b><div class="k" id="doc-k"></div></div>
@@ -160,7 +169,7 @@
     if (S.doc) {
       $('doc').classList.remove('hidden');
       $('doc-n').textContent = S.doc.split('/').pop();
-      $('doc-k').textContent = 's3://…/' + S.doc;
+      $('doc-k').textContent = 'Saved in S3 as ' + S.doc;
     }
   }
 
@@ -207,9 +216,9 @@
       const r = await fetch('/order/' + ID + '/document', {method: 'POST', body: fd});
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { toast(d.error || 'Upload failed', 'err'); return; }
-      S.doc = d.document_key; render(); toast('Saved to S3', 'ok');
+      S.doc = d.document_key; render(); toast(file ? 'File saved' : 'Receipt created', 'ok');
     } catch (e) { toast('Network error', 'err'); }
-    finally { busy(false); $('drop-t').innerHTML = 'Drop a file here or <u>choose one</u> (max 5 MB)'; }
+    finally { busy(false); $('drop-t').innerHTML = 'Drop it here or <u>choose a file</u> (max 5 MB)'; }
   }
   $('file').onchange = e => e.target.files[0] && upload(e.target.files[0]);
   $('gen').onclick = () => upload(null);
