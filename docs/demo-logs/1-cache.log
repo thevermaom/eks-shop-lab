@@ -1,0 +1,92 @@
+# Scene 1: Redis cache hit, expire the key, cart still loads from RDS
+# 2026-12-11 21:27:04 +05:30
+
+> POST https://shop.omverma.trade/api/cart/u1/items {sku: book, qty: 1}
+{
+    "items":  [
+                  {
+                      "price_paise":  49900,
+                      "qty":  1,
+                      "sku":  "book"
+                  },
+                  {
+                      "price_paise":  79900,
+                      "qty":  1,
+                      "sku":  "tshirt"
+                  }
+              ],
+    "source":  "rds",
+    "total_paise":  129800,
+    "ttl_left":  60,
+    "user":  "u1"
+}
+
+> GET https://shop.omverma.trade/api/cart/u1   (expect source: redis)
+{
+    "items":  [
+                  {
+                      "price_paise":  49900,
+                      "qty":  1,
+                      "sku":  "book"
+                  },
+                  {
+                      "price_paise":  79900,
+                      "qty":  1,
+                      "sku":  "tshirt"
+                  }
+              ],
+    "source":  "redis",
+    "total_paise":  129800,
+    "ttl_left":  60,
+    "user":  "u1"
+}
+
+> DEL cart:u1 in Redis (same as the 60 s TTL running out)
+ttl before: 56 deleted: 1
+
+> GET https://shop.omverma.trade/api/cart/u1   (expect source: rds, cache refilled)
+{
+    "items":  [
+                  {
+                      "price_paise":  49900,
+                      "qty":  1,
+                      "sku":  "book"
+                  },
+                  {
+                      "price_paise":  79900,
+                      "qty":  1,
+                      "sku":  "tshirt"
+                  }
+              ],
+    "source":  "rds",
+    "total_paise":  129800,
+    "ttl_left":  60,
+    "user":  "u1"
+}
+
+> GET https://shop.omverma.trade/api/cart/u1   (expect source: redis again)
+{
+    "items":  [
+                  {
+                      "price_paise":  49900,
+                      "qty":  1,
+                      "sku":  "book"
+                  },
+                  {
+                      "price_paise":  79900,
+                      "qty":  1,
+                      "sku":  "tshirt"
+                  }
+              ],
+    "source":  "redis",
+    "total_paise":  129800,
+    "ttl_left":  60,
+    "user":  "u1"
+}
+
+> kubectl logs -n shop -l app=cart --prefix | CACHE lines
+
+[pod/cart-7d77bd46bb-6pnq8/cart] 2026-12-11 15:57:08,306 cart-7d77bd46bb-6pnq8 INFO CACHE MISS key=cart:u1 
+loaded_from=rds items=2 refilled_ttl=60
+[pod/cart-7d77bd46bb-kpdql/cart] 2026-12-11 15:57:04,548 cart-7d77bd46bb-kpdql INFO CACHE HIT key=cart:u1 ttl_left=60
+[pod/cart-7d77bd46bb-kpdql/cart] 2026-12-11 15:57:08,405 cart-7d77bd46bb-kpdql INFO CACHE HIT key=cart:u1 ttl_left=60

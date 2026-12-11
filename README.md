@@ -166,14 +166,18 @@ curl.exe -s https://shop.omverma.trade/api/cart/u1
 
 ```powershell
 .\scripts\demo.ps1               # all four scenes; logs go to docs/demo-logs/
+.\scripts\demo.ps1 -AutoPay      # scene 2 pays through the API instead of the browser
 ```
 
-| Scene | Shows |
-|---|---|
-| 1 | Add an item; `source: redis`; delete the key; `source: rds`; next read cached again |
-| 2 | Checkout → a tampered payment is refused → simulated payment with a valid signature → the same order ID in RDS, order logs, worker logs (SQS → SNS) and the email |
-| 3 | Upload a document to private S3, fetch it by order ID with a presigned URL; unsigned access is 403 |
-| 4 | Delete a cart pod while calling the service every second; the Deployment replaces it, requests keep returning 200 |
+| Scene | Shows | Recorded run |
+|---|---|---|
+| 1 | Add an item; `source: redis`; delete the key; `source: rds`; next read cached again | [1-cache.log](docs/demo-logs/1-cache.log) |
+| 2 | Checkout → a tampered payment is refused → simulated payment with a valid signature → the same order ID in RDS, order logs, worker logs (SQS → SNS) and the email | [2-checkout-trace.log](docs/demo-logs/2-checkout-trace.log) |
+| 3 | Upload a document to private S3, fetch it by order ID with a presigned URL; unsigned access is 403 | [3-document.log](docs/demo-logs/3-document.log) |
+| 4 | Delete a cart pod while calling the service every second; the Deployment replaces it | [4-self-heal.log](docs/demo-logs/4-self-heal.log) |
+
+The recorded run (order 7) passed scenes 1–3 as expected. In scene 4, 39 of 40 requests returned 200: one request
+timed out in the seconds after the pod was deleted, while the ALB was still sending it traffic.
 
 ## How a request reaches a pod
 

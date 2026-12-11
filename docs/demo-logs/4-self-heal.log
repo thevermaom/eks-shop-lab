@@ -1,0 +1,73 @@
+# Scene 4: delete a cart pod; the Deployment replaces it, the service stays up
+# 2026-12-11 21:27:56 +05:30
+
+> kubectl get pods -n shop -l app=cart -o wide   (before)
+NAME                    READY   STATUS    RESTARTS   AGE   IP             NODE                                          NOMINATED NODE   READINESS GATES
+cart-7d77bd46bb-6pnq8   1/1     Running   0          69m   10.20.11.230   ip-10-20-11-201.ap-south-1.compute.internal   <none>           <none>
+cart-7d77bd46bb-kpdql   1/1     Running   0          69m   10.20.11.120   ip-10-20-11-201.ap-south-1.compute.internal   <none>           <none>
+
+> kubectl delete pod -n shop cart-7d77bd46bb-6pnq8
+pod "cart-7d77bd46bb-6pnq8" deleted from shop namespace
+
+> kubectl get pods -n shop -l app=cart   (a new pod replaced it)
+NAME                    READY   STATUS    RESTARTS   AGE   IP             NODE                                          NOMINATED NODE   READINESS GATES
+cart-7d77bd46bb-kpdql   1/1     Running   0          69m   10.20.11.120   ip-10-20-11-201.ap-south-1.compute.internal   <none>           <none>
+cart-7d77bd46bb-w5lzp   1/1     Running   0          17s   10.20.10.223   ip-10-20-10-54.ap-south-1.compute.internal    <none>           <none>
+
+> kubectl get events -n shop   (what the ReplicaSet did)
+
+18s         Normal    SuccessfulCreate         replicaset/cart-7d77bd46bb                        Created pod: 
+cart-7d77bd46bb-w5lzp
+17s         Normal    Pulling                  pod/cart-7d77bd46bb-w5lzp                         Pulling image 
+"430013478045.dkr.ecr.ap-south-1.amazonaws.com/shop-lab/cart:b428b6e"
+16s         Normal    Pulled                   pod/cart-7d77bd46bb-w5lzp                         Successfully pulled 
+image "430013478045.dkr.ecr.ap-south-1.amazonaws.com/shop-lab/cart:b428b6e" in 942ms (942ms including waiting). Image 
+size: 52232921 bytes.
+16s         Normal    Created                  pod/cart-7d77bd46bb-w5lzp                         Container created
+16s         Normal    Started                  pod/cart-7d77bd46bb-w5lzp                         Container started
+16s         Warning   Unhealthy                pod/cart-7d77bd46bb-w5lzp                         Readiness probe 
+failed: Get "http://10.20.10.223:8000/readyz": dial tcp 10.20.10.223:8000: connect: connection refused
+
+> HTTP status of https://shop.omverma.trade/api/cart/u1, once a second during the delete
+21:27:59 200
+21:28:00 200
+21:28:01 200
+21:28:02 200
+21:28:03 200
+21:28:05 200
+21:28:06 200
+21:28:07 200
+21:28:13 ERR
+21:28:14 200
+21:28:15 200
+21:28:16 200
+21:28:17 200
+21:28:18 200
+21:28:19 200
+21:28:20 200
+21:28:21 200
+21:28:22 200
+21:28:23 200
+21:28:24 200
+21:28:25 200
+21:28:27 200
+21:28:28 200
+21:28:29 200
+21:28:30 200
+21:28:31 200
+21:28:32 200
+21:28:33 200
+21:28:34 200
+21:28:35 200
+21:28:36 200
+21:28:37 200
+21:28:38 200
+21:28:39 200
+21:28:40 200
+21:28:41 200
+21:28:42 200
+21:28:43 200
+21:28:44 200
+21:28:46 200
+
+39 of 40 requests returned 200.

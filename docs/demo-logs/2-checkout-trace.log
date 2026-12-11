@@ -1,0 +1,72 @@
+# Scene 2: checkout, simulated payment (Razorpay-style signature check), trace one order through RDS, SQS and SNS
+# 2026-12-11 21:27:10 +05:30
+
+> POST https://shop.omverma.trade/api/cart/u1/checkout   (cart -> http://order-service.shop.svc.cluster.local/order)
+{
+    "amount_paise":  129800,
+    "order_id":  7,
+    "pay_url":  "https://shop.omverma.trade/order/7/pay",
+    "razorpay_order_id":  "order_mock_7_7e507a7d",
+    "status":  "PENDING"
+}
+
+> POST https://shop.omverma.trade/order/7/mock-pay {outcome: tampered}, then POST /order/7/verify   (expect 400)
+HTTP 400 {"error":"invalid payment signature"}
+
+> POST https://shop.omverma.trade/order/7/mock-pay {outcome: success}, then POST /order/7/verify   (expect PAID)
+{
+    "amount_paise":  129800,
+    "created_at":  "2026-12-11T15:57:10.053476+00:00",
+    "currency":  "INR",
+    "document_key":  null,
+    "items":  [
+                  {
+                      "price_paise":  49900,
+                      "qty":  1,
+                      "sku":  "book"
+                  },
+                  {
+                      "price_paise":  79900,
+                      "qty":  1,
+                      "sku":  "tshirt"
+                  }
+              ],
+    "order_id":  7,
+    "razorpay_order_id":  "order_mock_7_7e507a7d",
+    "razorpay_payment_id":  "pay_mock_beadd8caefb1d3",
+    "sqs_message_id":  "376142c6-b347-46b4-9d8c-f1846fd497f1",
+    "status":  "PAID",
+    "updated_at":  "2026-12-11T15:57:11.087314+00:00",
+    "user_id":  "u1"
+}
+
+> RDS: SELECT the order row (from inside an order pod)
+(7, 'PAID', 129800, 'order_mock_7_7e507a7d', 'pay_mock_beadd8caefb1d3', '376142c6-b347-46b4-9d8c-f1846fd497f1')
+
+> order pods: log lines for order_id=7
+
+[pod/order-5bd84f768b-xh67q/order] 2026-12-11 15:57:10,063 order-5bd84f768b-xh67q INFO order_id=7 
+razorpay_order_id=order_mock_7_7e507a7d created
+[pod/order-5bd84f768b-xh67q/order] 2026-12-11 15:57:10,279 order-5bd84f768b-xh67q WARNING order_id=7 signature=invalid 
+payment_id=pay_mock_ea0f8a3a300a06
+[pod/order-5bd84f768b-xh67q/order] 2026-12-11 15:57:11,091 order-5bd84f768b-xh67q INFO order_id=7 signature=valid 
+status=PAID payment_id=pay_mock_beadd8caefb1d3
+[pod/order-5bd84f768b-xh67q/order] 2026-12-11 15:57:11,143 order-5bd84f768b-xh67q INFO order_id=7 event sent to SQS 
+sqs_message_id=376142c6-b347-46b4-9d8c-f1846fd497f1
+[pod/order-5bd84f768b-mbcgf/order] 2026-12-11 15:57:10,213 order-5bd84f768b-mbcgf INFO order_id=7 SIMULATED payment 
+outcome=tampered payment_id=pay_mock_ea0f8a3a300a06
+[pod/order-5bd84f768b-mbcgf/order] 2026-12-11 15:57:10,728 order-5bd84f768b-mbcgf INFO order_id=7 SIMULATED payment 
+outcome=success payment_id=pay_mock_beadd8caefb1d3
+
+> order-worker: received from SQS, published to SNS
+
+2026-12-11 15:57:11,165 order-worker-775fd4dc65-9dmf5 INFO order_id=7 received from SQS 
+sqs_message_id=376142c6-b347-46b4-9d8c-f1846fd497f1 receive_count=1
+2026-12-11 15:57:11,223 order-worker-775fd4dc65-9dmf5 INFO order_id=7 published to SNS 
+sns_message_id=7ff23275-9596-5173-ab74-51e38a014356
+
+> SQS: queue and DLQ are empty again (message consumed)
+shop-lab-order-events: 0
+shop-lab-order-events-dlq: 0
+
+Check your inbox for: 'Order 7 confirmed'

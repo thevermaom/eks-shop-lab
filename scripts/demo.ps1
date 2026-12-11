@@ -4,6 +4,8 @@
 
     .\scripts\demo.ps1                 # all scenes (scene 2 pauses while you pay in the browser)
     .\scripts\demo.ps1 -Scene 1        # just one
+    .\scripts\demo.ps1 -AutoPay        # scene 2 pays through the simulated gateway's API instead of
+                                       # the browser (tampered payment first, then a valid one)
 
   Scenes: 1 cache hit -> expire -> RDS   2 checkout + trace one order   3 order document   4 delete a pod
 #>
@@ -17,7 +19,9 @@ param(
     # The cart user to use.
     [string]$User = 'u1',
     # The Kubernetes namespace of the app.
-    [string]$Ns = 'shop'
+    [string]$Ns = 'shop',
+    # Pay through the API instead of the browser (no clicking needed).
+    [switch]$AutoPay
 )
 # Stop at the first error.
 $ErrorActionPreference = 'Stop'
@@ -95,10 +99,27 @@ if ($Scene -contains 2) {
     # Remember the new order and its ID.
     $order = $out | ConvertFrom-Json
     $id = $order.order_id
-    # Open the payment page in your browser and wait for you to pay.
-    Write-Log "`nOpen $($order.pay_url): try 'Try a tampered payment' (refused), then the Pay button." 'Green'
-    Start-Process $order.pay_url
-    Read-Host 'Press Enter after the page says PAID'
+    if ($AutoPay) {
+        # The same two calls the payment page makes. 1: a payment with a WRONG signature must be refused.
+        Run "POST $Url/order/$id/mock-pay {outcome: tampered}, then POST /order/$id/verify   (expect 400)" {
+            $t = Get-Json Post "/order/$id/mock-pay" @{ outcome = 'tampered' }
+            try { Get-Json Post "/order/$id/verify" $t | ConvertTo-Json; 'unexpected: accepted' }
+            catch { "HTTP $($_.Exception.Response.StatusCode.value__) $($_.ErrorDetails.Message)" }
+        } | Out-Null
+        # 2: a correctly signed payment: the server checks the signature, marks PAID and sends to SQS.
+        Run "POST $Url/order/$id/mock-pay {outcome: success}, then POST /order/$id/verify   (expect PAID)" {
+            $s = Get-Json Post "/order/$id/mock-pay" @{ outcome = 'success' }
+            Get-Json Post "/order/$id/verify" $s | ConvertTo-Json -Depth 5
+        } | Out-Null
+        # Give the worker time to pick the message up from SQS and publish to SNS.
+        Start-Sleep 15
+    }
+    else {
+        # Open the payment page in your browser and wait for you to pay.
+        Write-Log "`nOpen $($order.pay_url): try 'Try a tampered payment' (refused), then the Pay button." 'Green'
+        Start-Process $order.pay_url
+        Read-Host 'Press Enter after the page says PAID'
+    }
 
     # RDS: read the order's row (status PAID, payment ID, SQS message ID) from inside an order pod.
     Run "RDS: SELECT the order row (from inside an order pod)" {

@@ -1,0 +1,31 @@
+# Scene 3: upload an order document to private S3 and retrieve it by order ID
+# 2026-12-11 21:27:55 +05:30
+
+> POST https://shop.omverma.trade/order/7/document   (generates a receipt, uploads to S3, saves the key in RDS)
+{
+    "document_key":  "orders/7/receipt.txt",
+    "order_id":  7
+}
+
+> GET https://shop.omverma.trade/order/7/document   (key from RDS -> 5-minute presigned URL)
+{
+    "order_id":  7,
+    "document_key":  "orders/7/receipt.txt",
+    "expires_in":  300
+}
+
+> download through the presigned URL
+Shop lab receipt for order 7
+User: u1
+Status: PAID
+Razorpay payment: pay_mock_beadd8caefb1d3
+
+Items:
+  book x 1  Rs 499.00
+  tshirt x 1  Rs 799.00
+
+Total: Rs 1298.00
+Generated: 2026-12-11T15:57:55.265479+00:00
+
+> same object WITHOUT a signature (bucket is private, expect 403)
+HTTP 403 Forbidden
