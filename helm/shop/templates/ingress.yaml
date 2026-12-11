@@ -23,6 +23,9 @@ metadata:
     alb.ingress.kubernetes.io/healthcheck-timeout-seconds: '3'
     alb.ingress.kubernetes.io/healthy-threshold-count: '2'
     alb.ingress.kubernetes.io/tags: project=shop-lab
+    # https://shop.omverma.trade/ itself has no app: the ALB redirects it to the cart page
+    alb.ingress.kubernetes.io/actions.root-redirect: >
+      {"type":"redirect","redirectConfig":{"path":"/api/cart","statusCode":"HTTP_302"}}
 spec:
   ingressClassName: alb
   rules:
@@ -37,3 +40,7 @@ spec:
             pathType: Prefix
             backend:
               service: { name: order-service, port: { name: http } }
+          - path: /
+            pathType: Exact
+            backend:
+              service: { name: root-redirect, port: { name: use-annotation } }   # ALB action, not a real Service
