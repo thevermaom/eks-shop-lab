@@ -1,0 +1,89 @@
+# One ServiceAccount + Deployment per app in values.apps: cart (2), order (2), order-worker (1).
+#
+# ServiceAccount name = the one Terraform linked to an IAM role with Pod Identity (iam.tf):
+#   order → S3 + SQS send, order-worker → SQS receive + SNS publish, cart → no AWS access.
+{{- range $name, $app := .Values.apps }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $app.serviceAccount }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: { app: {{ $name }} }
+  annotations:
+    # Stakater Reloader: restart the pods when db-credentials or razorpay change (e.g. RDS password rotation)
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: {{ $app.replicas }}
+  selector:
+    matchLabels: { app: {{ $name }} }
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }   # never drop below the desired count during a rollout
+  template:
+    metadata:
+      labels: { app: {{ $name }} }
+    spec:
+      serviceAccountName: {{ $app.serviceAccount }}
+      # Put the two replicas on different nodes when possible, so losing a node keeps the service up.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: {{ $name }} }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: {{ $name }}
+          image: "{{ $.Values.image.registry }}/shop-lab/{{ $app.image }}:{{ $.Values.image.tag }}"
+          {{- with $app.command }}
+          command: {{ toJson . }}
+          {{- end }}
+          envFrom:
+            - configMapRef: { name: shop-config }
+            {{- range $app.secrets }}
+            - secretRef: { name: {{ . }} }
+            {{- end }}
+          {{- if $app.http }}
+          ports:
+            - { name: http, containerPort: 8000 }
+          # liveness: is the process alive? (no DB check, so a DB outage never restarts pods)
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          # readiness: can it serve? (RDS, + Redis for cart). Not ready → taken out of the Service and ALB.
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          {{- end }}
+          resources: {{ toYaml $.Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }   # gunicorn needs a writable /tmp
+      volumes:
+        - { name: tmp, emptyDir: {} }
+{{- if gt (int $app.replicas) 1 }}
+---
+# Voluntary disruptions (node drain, upgrades) must leave at least one pod serving.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: {{ $name }} }
+{{- end }}
+{{- end }}

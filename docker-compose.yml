@@ -1,0 +1,76 @@
+# LOCAL TEST: the two services + Postgres + Redis on your laptop. Costs nothing.
+#
+#   docker compose up --build
+#   http://localhost:8001/api/cart        cart page
+#   http://localhost:8002/order/<id>      order JSON
+#
+# Razorpay: with no keys the order service runs in "offline" mode (Razorpay API not called).
+# For the real Test Mode checkout locally, create .env (gitignored) next to this file:
+#   RAZORPAY_KEY_ID=rzp_test_...
+#   RAZORPAY_KEY_SECRET=...
+#   RAZORPAY_MODE=
+# SQS, SNS and S3 are not emulated: those calls are logged and skipped locally, and tested on EKS.
+#
+# Kept light for a laptop: alpine images (Postgres ~110 MB instead of ~440 MB), a memory cap on every
+# container (~600 MB total), no data volume (data is thrown away by `docker compose down`), and
+# one gunicorn process per app instead of two. When you're done: docker compose down
+
+x-small: &small
+  restart: "no"
+
+services:
+  postgres:
+    <<: *small
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_USER: shopadmin
+      POSTGRES_PASSWORD: local-only-password   # local container only, never used in AWS
+    # small Postgres: fewer connections and buffers than the defaults
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=30"]
+    tmpfs: ["/var/lib/postgresql/data"]        # in memory: fast, nothing written to disk, gone on down
+    mem_limit: 192m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shopadmin -d shop"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    <<: *small
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "32mb"]
+    mem_limit: 64m
+
+  cart:
+    <<: *small
+    mem_limit: 160m
+    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "--access-logfile", "-", "app:app"]
+    build: { context: ., dockerfile: services/cart/Dockerfile }
+    environment: &db
+      DB_HOST: postgres
+      DB_NAME: shop
+      DB_USER: shopadmin
+      DB_PASSWORD: local-only-password
+      DB_SSLMODE: disable
+      REDIS_URL: redis://redis:6379/0
+      CART_TTL: "60"
+      ORDER_URL: http://order:8000     # in EKS: http://order-service.shop.svc.cluster.local
+    ports: ["8001:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  order:
+    <<: *small
+    mem_limit: 192m
+    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "--access-logfile", "-", "app:app"]
+    build: { context: ., dockerfile: services/order/Dockerfile }
+    environment:
+      <<: *db
+      PUBLIC_BASE_URL: http://localhost:8002
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-local-test-secret}
+      RAZORPAY_MODE: ${RAZORPAY_MODE-offline}
+    ports: ["8002:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }

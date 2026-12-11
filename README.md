@@ -1,0 +1,208 @@
+# Shop lab: Cart and Order services on AWS EKS
+
+Two Flask services on EKS behind one HTTPS ALB at **https://shop.omverma.trade**, backed by Redis, RDS,
+SQS, SNS, S3 and Razorpay Test Mode. Secrets live in AWS Secrets Manager and reach pods through
+External Secrets; pods get AWS permissions through EKS Pod Identity. No credentials in this repo.
+
+Interactive walkthrough of every request flow: [docs/workflow.html](docs/workflow.html).
+
+```
+Cloudflare DNS shop.omverma.trade
+        │ CNAME (written by ExternalDNS)
+        ▼
+ALB (public subnets, HTTPS with ACM *.omverma.trade, HTTP→HTTPS redirect)
+  ├─ /api/cart ─→ cart pods ×2 ──┬─→ Redis (cart:<user>, TTL 60 s)       database subnets,
+  │                              ├─→ RDS PostgreSQL (source of truth)     no internet route
+  │                              └─→ http://order-service.shop.svc.cluster.local/order
+  └─ /order ────→ order pods ×2 ─┬─→ RDS (orders: PENDING → PAID)
+                                 ├─→ Razorpay API (test mode)
+                                 ├─→ S3 private bucket (order documents)
+                                 └─→ SQS order-events ─→ order-worker ─→ SNS ─→ email
+                                          └─ after 3 failures → DLQ
+```
+
+## Repo layout
+
+| Path | What |
+|---|---|
+| `terraform/` | VPC, EKS, RDS, Redis, SQS/SNS, S3, ECR, IAM (Pod Identity), Secrets Manager. State in S3 `omverma-tfstate` |
+| `services/cart/` | Cart Service (Flask): cache-aside over RDS, checkout calls Order |
+| `services/order/` | Order Service (Flask) + `worker.py` (SQS → SNS), Razorpay checkout page |
+| `services/common/` | Logging, Postgres pool, schema bootstrap, shared by both images |
+| `db/schema.sql` | Tables `cart_items`, `orders` (applied automatically at start-up) |
+| `helm/shop/` | The app chart: Deployments, ClusterIP Services, Ingress, ExternalSecrets, PDBs |
+| `helm/addons/` | Values for External Secrets, AWS Load Balancer Controller, ExternalDNS |
+| `.github/workflows/build-images.yml` | CI: builds both images and pushes them to ECR on every push to main (GitHub OIDC, no stored keys) |
+| `scripts/` | `local-test`, `set-secrets`, `install-addons`, `build-push`, `helm-values`, `demo` |
+| `docs/demo-logs/` | Output of the demo run |
+
+## What each Kubernetes piece does here
+
+| Piece | Role in this lab |
+|---|---|
+| **Cluster** | EKS control plane run by AWS (API server, scheduler, etcd). `shop-lab`, Kubernetes 1.37 |
+| **Nodes** | 2 × t3.medium EC2 in private subnets; the kubelet runs pods, the VPC CNI gives each pod a VPC IP |
+| **Pods** | One running container each: cart ×2, order ×2, order-worker ×1. Disposable, no state inside |
+| **Deployment** | Keeps the replica count, replaces deleted pods, rolls out new image tags with zero downtime |
+| **Service (ClusterIP)** | Stable virtual IP and DNS name inside the cluster: `cart-service`, `order-service` |
+| **Ingress** | Routing rules; the AWS Load Balancer Controller turns them into the ALB |
+
+## Prerequisites
+
+- AWS CLI v2 (logged in), Terraform ≥ 1.6, kubectl, Helm 3, GitHub CLI (`gh`). **No Docker needed**: images are built by GitHub Actions
+- Razorpay account in **Test Mode** with a test key id + secret
+- Cloudflare API token with **Edit zone DNS** on `omverma.trade`
+- An email inbox for order notifications
+
+## Optional: test locally (needs Docker, free)
+
+Skip this on a small laptop: the real test runs on EKS and images are built by GitHub Actions.
+
+```powershell
+cd A:\Resume\application
+docker compose up -d --build        # Postgres, Redis, cart (:8001), order (:8002)
+.\scripts\local-test.ps1            # cache hit/miss, checkout, bad + good signature → PAID
+start http://localhost:8001/api/cart
+docker compose down -v
+```
+
+Locally Razorpay runs "offline" (API not called) unless you put real test keys in a `.env` file
+(see `docker-compose.yml`). SQS, SNS and S3 are skipped locally and tested on EKS.
+
+## Deploy to AWS
+
+Running cost is about **$7–8 per day** (EKS $2.40, nodes $2.15, NAT $1.20, ALB $0.60, RDS and Redis
+$0.45 each). Destroy the same day.
+
+### 1. Infrastructure (Terraform, ~20 min)
+
+| File | Creates |
+|---|---|
+| `vpc.tf` | VPC 10.20.0.0/16 over 2 AZs: public (ALB, NAT), private (nodes), database (no internet route); S3 gateway endpoint |
+| `eks.tf` | EKS 1.37, 2 × t3.medium, add-ons vpc-cni, coredns, kube-proxy, pod identity agent |
+| `data.tf` | RDS PostgreSQL 17 (password managed by RDS in Secrets Manager), Redis 7.1 with TLS; both only reachable from the node security group |
+| `messaging.tf` | SQS + DLQ, SNS + email subscription, private S3 bucket, ECR repos, lookup of the existing ACM certificate |
+| `iam.tf` | Pod Identity roles: order, order-worker, external-secrets, aws-load-balancer-controller |
+| `secrets.tf` | Empty secrets `shop/razorpay`, `shop/cloudflare` |
+| `github.tf` | IAM role `shop-lab-github-actions`: only `main` of `thevermaom/eks-shop-lab` may assume it (GitHub OIDC), only to push to the two ECR repos |
+
+```powershell
+cd A:\Resume\application\terraform
+Copy-Item terraform.tfvars.example terraform.tfvars   # put your email in it
+terraform init
+terraform plan -out tfplan      # read it: everything new, nothing destroyed
+terraform apply tfplan
+aws eks update-kubeconfig --region ap-south-1 --name shop-lab
+kubectl get nodes               # 2 x Ready
+```
+
+Then click **Confirm subscription** in the email from AWS Notifications.
+
+### 2. Secret values (into Secrets Manager, never into Git)
+
+```powershell
+cd A:\Resume\application
+.\scripts\set-secrets.ps1       # hidden prompts: Razorpay test key id + secret, Cloudflare token
+```
+
+### 3. Cluster add-ons
+
+```powershell
+.\scripts\install-addons.ps1    # External Secrets, LB Controller, ExternalDNS, Reloader
+```
+
+ExternalDNS shows `CreateContainerConfigError` until step 5 creates its token Secret. That's expected.
+
+### 4. Images (GitHub Actions, ~3 min)
+
+```
+git push → .github/workflows/build-images.yml → OIDC → role shop-lab-github-actions → ECR shop-lab/{cart,order}:<sha7>
+```
+
+One-time: tell the workflow which role to assume (a repo *variable*, not a secret: an ARN is not a credential).
+
+```powershell
+gh variable set AWS_ROLE_ARN --repo thevermaom/eks-shop-lab --body (terraform -chdir=terraform output -raw github_actions_role_arn)
+```
+
+Every push to `main` that changes `services/` or `db/` builds both images, tagged with the first 7
+characters of the commit SHA. To build on demand and wait for it:
+
+```powershell
+.\scripts\build-push.ps1        # runs the workflow, follows it, prints the helm command for the tag
+```
+
+Re-running a commit that is already in ECR skips the build (ECR tags are immutable). Logs: the
+repo's Actions tab, or `gh run view --log-failed`.
+
+### 5. The app
+
+```powershell
+.\scripts\helm-values.ps1       # writes helm/shop/values-aws.yaml from terraform output
+helm upgrade --install shop helm/shop -n shop --create-namespace -f helm/shop/values-aws.yaml --set image.tag=<sha>
+```
+
+Checks:
+
+```powershell
+kubectl get externalsecret -A               # 3 x SecretSynced
+kubectl get pods -n shop                    # cart 2, order 2, order-worker 1, all Running
+kubectl get ingress -n shop                 # ADDRESS = shop-lab-....elb.amazonaws.com
+kubectl logs -n external-dns deploy/external-dns | Select-String shop   # CNAME created
+curl.exe -s https://shop.omverma.trade/api/cart/u1
+```
+
+## Demo
+
+```powershell
+.\scripts\demo.ps1               # all four scenes; logs go to docs/demo-logs/
+```
+
+| Scene | Shows |
+|---|---|
+| 1 | Add an item; `source: redis`; delete the key; `source: rds`; next read cached again |
+| 2 | Checkout → Razorpay test payment → the same order ID in RDS, order logs, worker logs (SQS → SNS) and the email |
+| 3 | Upload a document to private S3, fetch it by order ID with a presigned URL; unsigned access is 403 |
+| 4 | Delete a cart pod while calling the service every second; the Deployment replaces it, requests keep returning 200 |
+
+## How a request reaches a pod
+
+1. The browser resolves `shop.omverma.trade`: a Cloudflare CNAME (made by ExternalDNS) to the ALB's DNS name.
+2. HTTPS to the ALB; TLS ends there with the ACM certificate. HTTP gets a 301 to HTTPS.
+3. The ALB listener rule matches the path: `/api/cart*` → cart target group, `/order*` → order target group.
+4. With `target-type: ip` the target groups hold **pod IPs** directly (the controller keeps them in sync
+   with the Service endpoints), so the ALB sends the request straight to a ready pod.
+5. Cart → Order is internal: CoreDNS resolves `order-service.shop.svc.cluster.local` to the ClusterIP,
+   and kube-proxy forwards to one of the order pods.
+
+## Troubleshooting: where to look
+
+Work from the outside in: DNS → ALB → Service/pods → the AWS service the pod calls.
+
+| Symptom | First command | Usual cause |
+|---|---|---|
+| Name does not resolve | `Resolve-DnsName shop.omverma.trade -Server 1.1.1.1`; `kubectl logs -n external-dns deploy/external-dns` | Token Secret missing, token lacks DNS edit, Ingress has no ADDRESS yet |
+| Ingress has no ADDRESS | `kubectl describe ingress -n shop shop`; `kubectl logs -n kube-system deploy/aws-load-balancer-controller` | Controller IAM (Pod Identity association), certificate ARN wrong |
+| ALB 503 | `kubectl get endpoints -n shop`; target health in the EC2 console | No ready pods: readiness `/readyz` failing |
+| ALB 502 | `kubectl describe pod -n shop <pod>` | Pod restarting, wrong container port |
+| Pod `CreateContainerConfigError` | `kubectl get externalsecret -n shop` | Secret not synced yet |
+| ExternalSecret `SecretSyncedError` | `kubectl describe externalsecret -n shop <name>` | AccessDenied (ESO role), wrong secret name, value not set (`set-secrets.ps1`) |
+| `/readyz` fails on DB or Redis | `kubectl logs -n shop deploy/cart` | Security group, `DB_SSLMODE`, Redis TLS (`rediss://`) |
+| AccessDenied to S3/SQS/SNS | `aws eks list-pod-identity-associations --cluster-name shop-lab` | Deployment uses the wrong service account |
+| Payment verify 400 | `kubectl logs -n shop -l app=order \| Select-String verify` | Key secret doesn't match the key id |
+| No email | worker logs; `aws sqs get-queue-attributes` on the DLQ | Subscription not confirmed, messages in the DLQ |
+
+## Clean up
+
+Order matters: the ALB and DNS record belong to Kubernetes controllers, so remove the app first.
+
+```powershell
+helm uninstall shop -n shop
+kubectl get ingress -A                       # wait until empty (ALB deleted, DNS record removed)
+helm uninstall external-dns -n external-dns
+helm uninstall reloader -n reloader
+helm uninstall aws-load-balancer-controller -n kube-system
+helm uninstall external-secrets -n external-secrets
+cd terraform; terraform destroy              # bucket and ECR images are emptied automatically
+aws elbv2 describe-load-balancers --query "LoadBalancers[?contains(LoadBalancerName,'shop')]"   # → []
+```

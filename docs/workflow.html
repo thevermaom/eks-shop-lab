@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EKS shop lab workflow</title>
+<meta name="claude:search" content="An interactive explainer of a lab that runs a Cart service and an Order service on AWS EKS. Pick a request flow and watch its route light up across a drawn architecture map of the ALB, pods, Redis, RDS, SQS, SNS, S3, Secrets Manager and Razorpay. Below it are the build phases with tick boxes, demo commands with sample logs, a troubleshooting table, cost and cleanup. Like a runbook or a transit map for a Kubernetes project.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a runbook for one engineer, calm and exact
+   IDEA a transit map of the lab: every request is a route through stations
+   PICTURE the architecture drawn as zones; the chosen flow lights up in pink with a travelling token
+   COLOUR ice ground, deep ink, white panels, hot pink for the live route
+   TYPE Space Grotesk for headings, Inter for text
+   LAYOUT laptop: title across, map left with steps right; phone: title, map (scrolls sideways), steps */
+:root{color-scheme:light dark;--bg:light-dark(#dff1f7,#06222e);--ink:light-dark(#06222e,#e3f3f8);--mut:light-dark(#3b5a66,#9dbdc8);--card:light-dark(#ffffff,#0b2f3d);--line:light-dark(#a9cfdc,#24505f);--hot:#ff2e7e;--hotx:light-dark(#c8105a,#ff6fa5);--z1:light-dark(#f5fbfd,#092836);--z2:light-dark(#e9f6fa,#0c3240);--z3:light-dark(#d4ecf4,#11404f);--z4:light-dark(#c6e4ef,#154a5b);--node:light-dark(#ffffff,#072a37)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,4.2vw,48px);font-weight:700;text-wrap:balance}
+h2{font-size:clamp(26px,3vw,34px);font-weight:700;margin-bottom:8px}
+h3{font-size:19px;font-weight:700}
+p{margin:0 0 12px}
+a{color:var(--hotx)}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.lede{font-size:17px;max-width:70ch;color:var(--mut);margin-top:12px}
+.nav{display:flex;gap:6px;overflow-x:auto;margin-top:18px;padding-bottom:4px}
+.nav a{flex:none;padding:8px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:14px}
+.nav a:hover{border-color:var(--hot)}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:5;background:var(--bg);padding-block:8px}}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:22px 0 12px}
+.tabs button,.btn{font:600 14px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tabs button:focus-visible,.btn:focus-visible,.nav a:focus-visible,#steps li:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.stage{display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:1100px){.stage{grid-template-columns:minmax(0,1fr) 340px}}
+.map{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow-x:auto}
+.map svg{display:block;width:100%;min-width:760px;height:auto}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+.panel h3{margin-bottom:4px}
+.panel .sub{color:var(--mut);font-size:14px;margin-bottom:10px}
+#steps{list-style:none;margin:0;padding:0;counter-reset:s}
+#steps li{counter-increment:s;position:relative;padding:8px 8px 8px 40px;border-radius:8px;cursor:pointer;font-size:15px;line-height:1.45}
+#steps li::before{content:counter(s);position:absolute;left:6px;top:8px;width:24px;height:24px;border-radius:50%;background:var(--ink);color:var(--bg);font:600 13px/24px Inter,sans-serif;text-align:center}
+#steps li.on{background:color-mix(in srgb,var(--hot) 14%,transparent)}
+#steps li.on::before{background:var(--hot);color:#fff}
+.ctl{display:flex;gap:8px;margin-top:12px}
+.zone{stroke:var(--line);stroke-width:1}
+.z1{fill:var(--z1)}.z2{fill:var(--z2)}.z3{fill:var(--z3)}.z4{fill:var(--z4)}
+.zl{font:600 13px Inter,sans-serif;fill:var(--mut)}
+.nd rect{fill:var(--node);stroke:var(--line);stroke-width:1.2}
+.nd{transition:opacity .3s}
+.nd.dim{opacity:.45}
+.nd.on rect{stroke:var(--hot);stroke-width:2.4}
+.nt{font:600 14px Inter,sans-serif;fill:var(--ink)}
+.ns{font:12.5px Inter,sans-serif;fill:var(--mut)}
+.ed{fill:none;stroke:var(--hot);stroke-width:2.2;opacity:.45;stroke-linejoin:round}
+.ed.cur{stroke-width:3.6;opacity:1}
+.bg circle{fill:var(--ink)}.bg text{fill:var(--bg);font:600 12px Inter,sans-serif}
+.bg.cur circle{fill:var(--hot)}.bg.cur text{fill:#fff}
+#tok{fill:var(--hot);stroke:var(--card);stroke-width:3}
+.cap{font-size:14px;color:var(--mut);margin-top:10px}
+.grid3{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));margin-top:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.card h3{margin-bottom:6px}
+.card p{font-size:15px;margin:0}
+.card .eg{color:var(--mut);font-size:14px;margin-top:8px}
+.dark{background:var(--ink);color:var(--bg)}
+.dark .lede{color:color-mix(in srgb,var(--bg) 75%,var(--ink))}
+.prog{display:flex;align-items:center;gap:14px;margin:16px 0 6px;flex-wrap:wrap}
+.bar{flex:1 1 220px;height:12px;border-radius:6px;background:color-mix(in srgb,var(--bg) 20%,var(--ink))}
+.bar i{display:block;height:100%;border-radius:6px;background:var(--hot);transition:width .3s}
+.route{list-style:none;margin:18px 0 0;padding:0;position:relative}
+.route::before{content:"";position:absolute;left:21px;top:10px;bottom:10px;width:4px;background:color-mix(in srgb,var(--bg) 25%,var(--ink))}
+.ph{position:relative;padding:0 0 22px 64px}
+.ph .dot{position:absolute;left:4px;top:0;width:38px;height:38px;border-radius:50%;background:var(--ink);border:4px solid var(--bg);color:var(--bg);font:700 15px/30px "Space Grotesk",sans-serif;text-align:center}
+.ph.done .dot{background:var(--hot);border-color:var(--hot);color:#fff}
+.ph .box{background:color-mix(in srgb,var(--bg) 8%,var(--ink));border-radius:12px;padding:14px 16px;display:grid;gap:10px 24px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:820px){.ph .box{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}}
+.ph h3{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+.ph ul{margin:6px 0 0;padding-left:18px;font-size:15px}
+.ph .chk{font:600 14px Inter,sans-serif;display:flex;gap:8px;align-items:center;cursor:pointer;min-height:44px}
+.ph .chk input{width:20px;height:20px;accent-color:var(--hot)}
+.files{font-size:14px;opacity:.8;margin-top:6px}
+.done-when{font-size:14px}
+.done-when b{display:block;margin-bottom:4px}
+code{font:13.5px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:#041a23;color:#d9eef5;border-radius:10px;padding:14px 16px;margin:8px 0 0;font:13.5px/1.55 ui-monospace,Consolas,monospace;position:relative}
+pre .c{color:#7fa8b6}pre .o{color:#ffb3cf}
+.cp{position:absolute;top:8px;right:8px;font:600 12px Inter,sans-serif;padding:6px 10px;border-radius:6px;border:1px solid #2f5a69;background:#0b2f3d;color:#d9eef5;cursor:pointer;min-height:32px}
+.scenes{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));margin-top:18px}
+.note{font-size:13px;color:var(--mut);margin-top:8px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;background:var(--card);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-size:14px;background:var(--z3)}
+.cost{margin-top:14px;display:grid;gap:8px}
+.row{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 5.5em;gap:12px;align-items:center;font-size:15px}
+.row .m{height:14px;border-radius:4px;background:var(--z4)}
+.row .m i{display:block;height:100%;border-radius:4px;background:var(--ink)}
+.row .v{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.row.tot{font-weight:600;border-top:1px solid var(--line);padding-top:8px}
+.two{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:900px){.two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 10px;padding-inline-start:8.5em}.stack td::before{content:attr(data-l);float:inline-start;width:8em;margin-inline-start:-8.5em;font-weight:600}.row{grid-template-columns:minmax(0,8em) minmax(0,1fr) 4.5em}}
+@media(prefers-reduced-motion:reduce){.nd,.bar i{transition:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band" style="padding-bottom:0">
+<div class="wrap">
+<h1>Cart and Order on EKS: how the lab is built and how requests travel</h1>
+<p class="lede">Two Flask services on EKS behind one HTTPS load balancer, backed by Redis, RDS, SQS, SNS, S3 and Razorpay test mode. Secrets live in AWS Secrets Manager and reach pods through External Secrets. Pick a flow to watch its route.</p>
+<nav class="nav" aria-label="Sections"><a href="#flows">Request flows</a><a href="#concepts">Kubernetes words</a><a href="#phases">Build phases</a><a href="#demo">Demo script</a><a href="#trouble">When it breaks</a><a href="#cost">Cost and cleanup</a><a href="#repo">Repo layout</a></nav>
+</div>
+</header>
+
+<section class="band" id="flows" style="padding-top:8px">
+<div class="wrap">
+<div class="tabs" role="tablist" id="tabs"></div>
+<div class="stage">
+<div class="map"><svg id="svg" viewBox="0 0 1160 625" role="img" aria-label="Architecture map: browser, DNS and ALB lead into an EKS cluster with cart and order pods, a worker and External Secrets; RDS and Redis sit in private data subnets; Secrets Manager, SQS, SNS, S3 and ECR are AWS-managed; Razorpay and an email inbox are outside AWS."></svg></div>
+<aside class="panel" aria-live="polite">
+<h3 id="ftitle"></h3>
+<p class="sub" id="flead"></p>
+<ol id="steps"></ol>
+<div class="ctl"><button class="btn" id="play" type="button">Pause</button><button class="btn" id="next" type="button">Next step</button></div>
+</aside>
+</div>
+<p class="cap">Pink lines are the selected flow; numbers match the steps. Return trips are left out to keep the map readable. On a phone, swipe the map sideways.</p>
+</div>
+</section>
+
+<section class="band" id="concepts" style="padding-top:0">
+<div class="wrap">
+<h2>Words you will be asked to explain</h2>
+<div class="grid3">
+<div class="card"><h3>Cluster</h3><p>The EKS control plane (API server, scheduler, etcd) that AWS runs for you, plus the nodes it manages.</p><p class="eg">Here: one cluster, namespace <code>shop</code>.</p></div>
+<div class="card"><h3>Node</h3><p>An EC2 machine in a private subnet that runs pods. The kubelet on it starts containers and reports health.</p><p class="eg">Here: 2 × t3.medium in a managed node group.</p></div>
+<div class="card"><h3>Pod</h3><p>One running copy of a container with its own IP in the VPC. Pods are disposable; nothing important lives in them.</p><p class="eg">Here: cart ×2, order ×2, order-worker ×1.</p></div>
+<div class="card"><h3>Deployment</h3><p>Keeps the desired number of pods alive and rolls out new image versions. Delete a pod and it makes a new one.</p><p class="eg">Here: <code>replicas: 2</code> with liveness and readiness probes.</p></div>
+<div class="card"><h3>Service (ClusterIP)</h3><p>A stable virtual IP and DNS name in front of changing pods, reachable only inside the cluster.</p><p class="eg">Here: <code>order-service.shop.svc.cluster.local</code>.</p></div>
+<div class="card"><h3>Ingress and ALB</h3><p>Ingress is the routing rule; the AWS Load Balancer Controller turns it into a real ALB with HTTPS and path rules.</p><p class="eg">Here: <code>/api/cart</code> → cart, <code>/order</code> → order.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band dark" id="phases">
+<div class="wrap">
+<h2>Build phases, in the order we do them</h2>
+<p class="lede">Each phase ends with a check that proves it works before moving on. Tick them off as you go; ticks are kept in this browser only.</p>
+<div class="prog"><div class="bar"><i id="pbar" style="width:0"></i></div><span id="ptxt">0 of 10 done</span></div>
+<ol class="route" id="route"></ol>
+</div>
+</section>
+
+<section class="band" id="demo">
+<div class="wrap">
+<h2>The demo, scene by scene</h2>
+<p class="lede">These four scenes are what the reviewer asked to see. The script lives in <code>scripts/demo.ps1</code>; each scene's output is saved into <code>docs/demo-logs/</code>.</p>
+<div class="scenes" id="scenes"></div>
+<p class="note">Log lines and IDs shown are examples of the expected shape; your real run will print its own.</p>
+</div>
+</section>
+
+<section class="band" id="trouble" style="padding-top:0">
+<div class="wrap">
+<h2>Where to look when something breaks</h2>
+<p class="lede">Work from the outside in: DNS, then ALB, then Service and pods, then the AWS service the pod calls.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Symptom</th><th>First command</th><th>Usual cause</th></tr></thead><tbody id="tb"></tbody></table></div>
+</div>
+</section>
+
+<section class="band" id="cost" style="padding-top:0">
+<div class="wrap two">
+<div>
+<h2>Cost: about $7–8 a day while running</h2>
+<p class="lede">On-demand prices in ap-south-1, rounded. Build, record the demo, destroy the same day.</p>
+<div class="cost" id="costs"></div>
+</div>
+<div>
+<h2>Cleanup, in this order</h2>
+<p class="lede">Uninstalling Helm first lets the controllers delete the ALB and DNS record. Destroying the VPC first leaves the ALB orphaned and the destroy hangs.</p>
+<pre><span class="c"># 1. app, so the ALB and DNS record go away</span>
+helm uninstall shop -n shop
+kubectl get ingress -A          <span class="c"># wait until empty</span>
+<span class="c"># 2. add-ons</span>
+helm uninstall external-secrets -n external-secrets
+helm uninstall aws-load-balancer-controller -n kube-system
+helm uninstall external-dns -n external-dns
+<span class="c"># 3. empty the versioned bucket, then everything else</span>
+aws s3api delete-objects ... <span class="c"># scripts/empty-bucket.ps1</span>
+cd terraform; terraform destroy
+<span class="c"># 4. prove it</span>
+aws elbv2 describe-load-balancers --query "LoadBalancers[].LoadBalancerName"</pre>
+</div>
+</div>
+</section>
+
+<section class="band" id="repo" style="padding-top:0">
+<div class="wrap two">
+<div>
+<h2>Repo layout</h2>
+<p class="lede">One repo, <code>A:\Resume\application</code>. No secret values anywhere in it or in Terraform state.</p>
+<pre>application/
+├── terraform/      vpc eks rds redis sqs_sns s3 ecr iam secrets acm .tf
+├── services/
+│   ├── cart/       app.py  Dockerfile  requirements.txt
+│   └── order/      app.py  worker.py  templates/pay.html  Dockerfile
+├── helm/shop/      deployments, services, ingress, serviceaccounts,
+│                   clustersecretstore, externalsecrets, schema job
+├── db/schema.sql   carts, cart_items, orders
+├── scripts/        set-secrets.ps1  build-push.ps1  demo.ps1  empty-bucket.ps1
+├── docs/           workflow.html (this page)  demo-logs/
+├── docker-compose.yml   local Postgres + Redis for testing
+└── README.md</pre>
+</div>
+<div>
+<h2>Who holds which permission</h2>
+<p class="lede">Every pod gets its own IAM role through EKS Pod Identity. No access keys exist.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Service account</th><th>Allowed to</th></tr></thead><tbody>
+<tr><td>cart</td><td>Nothing in AWS. Talks to Redis and RDS over the network only.</td></tr>
+<tr><td>order</td><td>S3 put and get on the bucket, SQS send on order-events</td></tr>
+<tr><td>order-worker</td><td>SQS receive and delete, SNS publish</td></tr>
+<tr><td>external-secrets</td><td>GetSecretValue on shop/razorpay and the RDS secret only</td></tr>
+<tr><td>lb-controller</td><td>Create and manage ALBs and target groups</td></tr>
+<tr><td>external-dns</td><td>Write records in your DNS zone (Cloudflare token from Secrets Manager, or Route 53)</td></tr>
+</tbody></table></div>
+</div>
+</div>
+</section>
+
+<script>
+{
+const N={
+you:[20,250,130,64,'You','browser + terminal'],
+dns:[20,110,130,56,'DNS','shop.yourdomain'],
+alb:[220,250,120,64,'ALB','HTTPS 443, ACM'],
+cartsvc:[380,100,140,44,'cart-service','ClusterIP'],
+ordersvc:[550,100,140,44,'order-service','ClusterIP'],
+cartpods:[380,170,140,56,'cart pods ×2','Flask'],
+orderpods:[550,170,140,56,'order pods ×2','Flask'],
+eso:[380,262,140,48,'External Secrets','controller'],
+worker:[550,262,140,48,'order-worker','SQS → SNS'],
+k8ssec:[380,336,140,44,'K8s Secrets','db, razorpay'],
+ctrl:[550,336,140,44,'LB ctrl, ExtDNS','add-ons'],
+redis:[380,480,140,56,'Redis','cache, TTL 60 s'],
+rds:[550,480,140,56,'RDS Postgres','carts, orders'],
+sm:[770,80,150,52,'Secrets Manager','2 secrets'],
+sqs:[770,170,150,52,'SQS order-events','+ DLQ'],
+sns:[770,260,150,52,'SNS topic','email sub'],
+s3:[770,350,150,52,'S3 bucket','private'],
+ecr:[770,440,150,52,'ECR','cart, order images'],
+rzp:[980,140,160,56,'Razorpay','test mode'],
+mail:[980,260,160,56,'Email inbox','confirmed sub']};
+const Z=[[190,20,750,580,'AWS region ap-south-1','z1',200,42],[205,52,515,538,'VPC 10.0.0.0/16','z2',215,72],[212,82,136,500,'Public subnets','z3',222,102],[362,82,346,330,'EKS cluster, namespace shop','z4',372,404],[362,436,346,148,'Private data subnets','z3',372,458]];
+const L=[[770,68,'AWS-managed, via endpoints'],[20,96,'Internet'],[980,128,'Outside AWS']];
+const E={
+dns:['you','dns',[[85,250],[85,166]]],
+alb:['you','alb',[[150,282],[220,282]]],
+'alb-cart':['alb','cartpods',[[265,250],[265,152],[450,152],[450,170]]],
+'alb-order':['alb','orderpods',[[305,250],[305,162],[660,162],[660,170]]],
+'cart-redis':['cartpods','redis',[[380,215],[366,215],[366,508],[380,508]]],
+'cart-rds':['cartpods','rds',[[520,215],[527,215],[527,508],[550,508]]],
+'cart-order':['cartpods','ordersvc',[[520,185],[543,185],[543,122],[550,122]]],
+'osvc-opods':['ordersvc','orderpods',[[600,144],[600,170]]],
+'order-rds':['orderpods','rds',[[690,212],[705,212],[705,508],[690,508]]],
+'order-rzp':['orderpods','rzp',[[690,178],[712,178],[712,151],[980,151]]],
+'you-rzp':['you','rzp',[[150,262],[170,262],[170,10],[1060,10],[1060,140]]],
+'order-sqs':['orderpods','sqs',[[690,196],[770,196]]],
+'sqs-worker':['sqs','worker',[[770,214],[750,214],[750,280],[690,280]]],
+'worker-sns':['worker','sns',[[690,298],[770,298]]],
+'sns-mail':['sns','mail',[[920,286],[980,286]]],
+'order-s3':['orderpods','s3',[[690,220],[730,220],[730,376],[770,376]]],
+'you-s3':['you','s3',[[85,314],[85,612],[950,612],[950,376],[920,376]]],
+'you-sm':['you','sm',[[150,262],[170,262],[170,10],[845,10],[845,80]]],
+'eso-sm':['eso','sm',[[520,280],[527,280],[527,88],[770,88]]],
+'eso-sec':['eso','k8ssec',[[450,310],[450,336]]],
+'sec-cart':['k8ssec','cartpods',[[380,358],[370,358],[370,200],[380,200]]],
+'sec-order':['k8ssec','orderpods',[[520,358],[543,358],[543,205],[550,205]]],
+'you-ecr':['you','ecr',[[60,314],[60,612],[845,612],[845,492]]],
+'ecr-pods':['ecr','orderpods',[[770,466],[740,466],[740,220],[690,220]]],
+'ctrl-alb':['ctrl','alb',[[580,380],[580,418],[280,418],[280,314]]],
+'ctrl-dns':['ctrl','dns',[[640,380],[640,426],[170,426],[170,138],[150,138]]]};
+const F=[
+{id:'cart',n:'Add to cart',lead:'First request: write to RDS, copy to Redis, then a cache hit.',s:[
+['dns','Your browser looks up shop.yourdomain.com. ExternalDNS created that record pointing at the ALB.'],
+['alb','HTTPS reaches the ALB in the public subnets. TLS ends here with the ACM certificate.'],
+['alb-cart','Ingress rule /api/cart sends the request straight to a cart pod IP (target-type ip). Two pods share the load.'],
+['cart-rds','POST /api/cart/u1/items writes the item to RDS first. RDS is the source of truth.'],
+['cart-redis','Then SETEX cart:u1 60 copies the cart into Redis. A GET within 60 s logs CACHE HIT and returns source: redis.']]},
+{id:'miss',n:'Cache miss',lead:'The Redis key expired or was deleted; the cart still loads.',s:[
+['alb-cart','GET /api/cart/u1 after the 60 s TTL ran out, or after DEL cart:u1 in the demo.'],
+['cart-redis','Redis has no cart:u1, so the pod logs CACHE MISS.'],
+['cart-rds','Cart reads the items from RDS. Its security group allows 5432 only from the nodes.'],
+['cart-redis','Cart writes the result back with a fresh 60 s TTL and answers source: rds. The next GET is a hit again.',.78]]},
+{id:'pay',n:'Checkout and pay',lead:'Cart hands off to Order by its in-cluster DNS name, then Razorpay test mode.',s:[
+['alb-cart','POST /api/cart/u1/checkout arrives at a cart pod.'],
+['cart-order','Cart calls http://order-service.shop.svc.cluster.local/order. CoreDNS turns that name into the ClusterIP.'],
+['osvc-opods','The Service forwards to one of the two order pods.'],
+['order-rds','Order 42 is inserted with status PENDING.'],
+['order-rzp','Order creates a Razorpay test order for the amount and returns a pay page link.'],
+['you-rzp','You pay in Razorpay Checkout with a test card or UPI success@razorpay.'],
+['alb-order','The browser posts payment id and signature to /order/42/verify through the ALB.'],
+['order-rds','Order checks HMAC-SHA256(order_id|payment_id) with the key secret, then sets status PAID.',.72],
+['order-sqs','Order sends {order_id: 42} to the order-events queue using its own IAM role.']]},
+{id:'notify',n:'Notification',lead:'A separate worker turns the queue message into an email.',s:[
+['sqs-worker','order-worker long-polls SQS (20 s wait) and receives order 42.'],
+['worker-sns','It publishes "Order 42 confirmed" to SNS, then deletes the message. After 3 failed tries a message moves to the DLQ.'],
+['sns-mail','SNS emails your confirmed subscription. The same order ID now appears in RDS, worker logs and the email.']]},
+{id:'doc',n:'Order document',lead:'Upload a receipt to a private bucket and fetch it back by order ID.',s:[
+['alb-order','POST /order/42/document reaches an order pod.'],
+['order-s3','Order uploads orders/42/receipt.pdf to the private bucket through the S3 gateway endpoint.'],
+['order-rds','The object key is saved in orders.document_key.'],
+['you-s3','GET /order/42/document looks up the key and returns a presigned URL valid for 5 minutes. The browser downloads from S3 directly; the bucket stays private.']]},
+{id:'secrets',n:'Secrets sync',lead:'Secrets Manager holds the values; External Secrets copies them into the cluster.',s:[
+['you-sm','You run scripts/set-secrets.ps1 once: put-secret-value shop/razorpay. RDS already keeps its own password secret and rotates it.'],
+['eso-sm','External Secrets, using its own IAM role, calls GetSecretValue on just those two secrets.'],
+['eso-sec','It writes Kubernetes Secrets db-credentials and razorpay, and re-checks every hour.'],
+['sec-cart','cart reads db-credentials as environment variables.'],
+['sec-order','order reads db-credentials and razorpay. When a value changes, Reloader restarts the pods.']]},
+{id:'deploy',n:'Deploy',lead:'How images, the ALB and the DNS record come to exist.',s:[
+['you-ecr','scripts/build-push.ps1 builds the cart and order images and pushes them to ECR, tagged with the git commit.'],
+['ecr-pods','helm install shop creates the Deployments; nodes pull the images and start 2 cart, 2 order and 1 worker pod.'],
+['ctrl-alb','The Load Balancer Controller reads the Ingress and builds the ALB, HTTPS listener and path rules.'],
+['ctrl-dns','ExternalDNS sees the Ingress host and writes shop.yourdomain.com → ALB.']]}];
+
+const svg=document.getElementById('svg');
+const at=(p,t)=>{const d=[];let T=0;for(let i=1;i<p.length;i++){const v=Math.hypot(p[i][0]-p[i-1][0],p[i][1]-p[i-1][1]);d.push(v);T+=v}let r=t*T;for(let i=0;i<d.length;i++){if(r<=d[i]){const f=d[i]?r/d[i]:0;return[p[i][0]+(p[i+1][0]-p[i][0])*f,p[i][1]+(p[i+1][1]-p[i][1])*f]}r-=d[i]}return p[p.length-1]};
+const base='<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" style="fill:var(--hot)"/></marker></defs>'+
+Z.map(z=>`<rect class="zone ${z[5]}" x="${z[0]}" y="${z[1]}" width="${z[2]}" height="${z[3]}" rx="12"/><text class="zl" x="${z[6]}" y="${z[7]}">${z[4]}</text>`).join('')+
+L.map(l=>`<text class="zl" x="${l[0]}" y="${l[1]}">${l[2]}</text>`).join('')+
+'<g id="eg"></g>'+
+Object.entries(N).map(([k,n])=>`<g class="nd" data-k="${k}"><rect x="${n[0]}" y="${n[1]}" width="${n[2]}" height="${n[3]}" rx="9"/><text class="nt" x="${n[0]+n[2]/2}" y="${n[1]+n[3]/2-(n[3]>50?3:1)}" text-anchor="middle">${n[4]}</text><text class="ns" x="${n[0]+n[2]/2}" y="${n[1]+n[3]/2+(n[3]>50?15:13)}" text-anchor="middle">${n[5]}</text></g>`).join('')+
+'<g id="bgs"></g><circle id="tok" r="7" cx="-20" cy="-20"/>';
+svg.innerHTML=base;
+const eg=document.getElementById('eg'),bgs=document.getElementById('bgs'),tok=document.getElementById('tok');
+const tabs=document.getElementById('tabs'),list=document.getElementById('steps'),playB=document.getElementById('play');
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let flow=F[0],cur=0,start=performance.now(),playing=!reduce;
+tabs.innerHTML=F.map((f,i)=>`<button role="tab" id="tab-${f.id}" aria-selected="${i?'false':'true'}" data-i="${i}" type="button">${f.n}</button>`).join('');
+function show(i){
+flow=F[i];cur=0;start=performance.now();
+tabs.querySelectorAll('button').forEach((b,j)=>b.setAttribute('aria-selected',j===i));
+document.getElementById('ftitle').textContent=flow.n;
+document.getElementById('flead').textContent=flow.lead;
+list.innerHTML=flow.s.map(s=>`<li tabindex="0">${s[1].replace(/&/g,'&amp;').replace(/</g,'&lt;')}</li>`).join('');
+const used=new Set();
+eg.innerHTML=flow.s.map((s,j)=>{const e=E[s[0]];used.add(e[0]);used.add(e[1]);return `<path class="ed" data-j="${j}" d="M${e[2].join('L')}" marker-end="url(#ah)"/>`}).join('');
+bgs.innerHTML=flow.s.map((s,j)=>{const p=at(E[s[0]][2],s[2]||.5);return `<g class="bg" data-j="${j}"><circle cx="${p[0]}" cy="${p[1]}" r="11"/><text x="${p[0]}" y="${p[1]+4}" text-anchor="middle">${j+1}</text></g>`}).join('');
+svg.querySelectorAll('.nd').forEach(g=>{const on=used.has(g.dataset.k);g.classList.toggle('dim',!on);g.classList.remove('on')});
+mark();
+}
+function mark(){
+const s=flow.s[cur],e=E[s[0]];
+eg.querySelectorAll('.ed').forEach(p=>p.classList.toggle('cur',+p.dataset.j===cur));
+bgs.querySelectorAll('.bg').forEach(p=>p.classList.toggle('cur',+p.dataset.j===cur));
+list.querySelectorAll('li').forEach((l,j)=>l.classList.toggle('on',j===cur));
+svg.querySelectorAll('.nd').forEach(g=>g.classList.toggle('on',g.dataset.k===e[0]||g.dataset.k===e[1]));
+if(!playing){const p=e[2][e[2].length-1];tok.setAttribute('cx',p[0]);tok.setAttribute('cy',p[1])}
+}
+function go(j){cur=(j+flow.s.length)%flow.s.length;start=performance.now();mark()}
+tabs.addEventListener('click',ev=>{const b=ev.target.closest('button');if(b)show(+b.dataset.i)});
+list.addEventListener('click',ev=>{const l=ev.target.closest('li');if(l)go([...list.children].indexOf(l))});
+list.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){const l=ev.target.closest('li');if(l){ev.preventDefault();go([...list.children].indexOf(l))}}});
+document.getElementById('next').addEventListener('click',()=>go(cur+1));
+playB.addEventListener('click',()=>{playing=!playing;playB.textContent=playing?'Pause':'Play';start=performance.now();mark()});
+if(!playing)playB.textContent='Play';
+function frame(now){
+if(playing){const el=now-start,dur=1500;if(el>dur+700){go(cur+1);now=start}const p=at(E[flow.s[cur][0]][2],Math.min(1,(now-start)/dur));tok.setAttribute('cx',p[0]);tok.setAttribute('cy',p[1])}
+requestAnimationFrame(frame)}
+show(0);requestAnimationFrame(frame);
+
+const P=[
+['Prepare your machine and accounts',['AWS CLI v2, Terraform 1.6+, kubectl, Helm, Docker','aws login, choose region ap-south-1','Razorpay account in Test Mode; copy the test key id and secret','Domain ready (Cloudflare zone or Route 53)','AWS Budget alert at $20'],'—','aws sts get-caller-identity'],
+['Network with Terraform',['S3 bucket for Terraform state (never commit .tfstate)','VPC 10.0.0.0/16 over 2 AZs','Public subnets for the ALB, tagged kubernetes.io/role/elb','Private subnets for nodes; data subnets for RDS and Redis','1 NAT gateway, S3 gateway endpoint (SQS/SNS interface endpoints optional)'],'terraform/vpc.tf, backend.tf','terraform plan  →  no errors; 6 subnets after apply'],
+['EKS cluster and nodes',['EKS control plane','Managed node group: 2 × t3.medium in private subnets','eks-pod-identity-agent add-on'],'terraform/eks.tf','aws eks update-kubeconfig --name shop-lab\nkubectl get nodes   →  2 Ready'],
+['Data and messaging',['RDS PostgreSQL db.t4g.micro, manage_master_user_password = true','ElastiCache Redis cache.t4g.micro','SQS order-events + DLQ (maxReceiveCount 3)','SNS topic + email subscription','Private S3 bucket: public access blocked, encrypted, versioned','ECR repositories cart and order'],'terraform/rds.tf, redis.tf, sqs_sns.tf, s3.tf, ecr.tf','Confirm the SNS email in your inbox\nkubectl run tmp --rm -it --image=postgres:16 -- psql -h &lt;rds&gt;'],
+['IAM roles and secrets',['Pod Identity roles: order, order-worker, external-secrets, lb-controller, external-dns (cart gets none)','Empty secret shop/razorpay with recovery_window_in_days = 0','Fill it from your terminal with set-secrets.ps1'],'terraform/iam.tf, secrets.tf, scripts/set-secrets.ps1','aws eks list-pod-identity-associations --cluster-name shop-lab'],
+['Cluster add-ons',['External Secrets Operator','AWS Load Balancer Controller','ExternalDNS','Stakater Reloader','ACM certificate for shop.yourdomain, DNS-validated'],'helm install … (commands in README)','kubectl get pods -A   →  all Running\nACM status  →  ISSUED'],
+['Write the two services',['cart: Redis cache-aside over RDS, checkout calls order-service','order: pending order, Razorpay create + verify, SQS send, S3 document','worker.py: SQS long-poll → SNS publish','/healthz and /readyz, one log line per event with order_id','Test locally with docker compose (Postgres + Redis) first'],'services/cart, services/order, db/schema.sql, docker-compose.yml','Local checkout completes with Razorpay test keys'],
+['Ship to EKS with Helm',['Push images to ECR','helm install shop: Deployments (2, 2, 1), ClusterIP Services, ServiceAccounts','ClusterSecretStore + 2 ExternalSecrets','Schema Job, Ingress with /api/cart and /order'],'helm/shop/, scripts/build-push.ps1','kubectl get externalsecret -n shop  →  SecretSynced\ncurl https://shop.yourdomain/api/cart/u1  →  200'],
+['Run the demo and save logs',['The four scenes below','Save each output to docs/demo-logs/'],'scripts/demo.ps1','Every scene recorded with the same order ID traced'],
+['README, then clean up',['Architecture, deploy, test, troubleshoot and cleanup sections','Link the demo logs','Run the cleanup order on this page'],'README.md','aws elbv2 describe-load-balancers  →  empty\nterraform state list  →  empty']];
+let done={};try{done=JSON.parse(localStorage.getItem('eks-lab-phases')||'{}')}catch(e){}
+const route=document.getElementById('route');
+route.innerHTML=P.map((p,i)=>`<li class="ph" id="ph${i}"><span class="dot">${i+1}</span><div class="box"><div><h3>${p[0]}<label class="chk"><input type="checkbox" id="chk${i}" data-i="${i}"> Done</label></h3><ul>${p[1].map(x=>`<li>${x}</li>`).join('')}</ul><div class="files">Files: ${p[2]}</div></div><div class="done-when"><b>Done when</b><pre>${p[3]}</pre></div></div></li>`).join('');
+function prog(){let n=0;P.forEach((_,i)=>{const d=!!done[i];document.getElementById('chk'+i).checked=d;document.getElementById('ph'+i).classList.toggle('done',d);if(d)n++});document.getElementById('pbar').style.width=(n/P.length*100)+'%';document.getElementById('ptxt').textContent=n+' of '+P.length+' done'}
+route.addEventListener('change',ev=>{const c=ev.target;if(c.dataset.i===undefined)return;done[c.dataset.i]=c.checked;try{localStorage.setItem('eks-lab-phases',JSON.stringify(done))}catch(e){}prog()});
+prog();
+
+const S=[
+['Cache hit, then load from RDS','Add an item, read it twice, delete the key, read again.',
+`<span class="c"># add and read</span>
+curl -X POST https://shop.yourdomain/api/cart/u1/items -H "Content-Type: application/json" -d '{"sku":"book","qty":1}'
+curl https://shop.yourdomain/api/cart/u1
+<span class="o">{"user":"u1","items":[{"sku":"book","qty":1}],"source":"redis"}</span>
+<span class="c"># expire the key (or wait 60 s)</span>
+kubectl exec -n shop deploy/cart -- redis-cli -h $env:REDIS_HOST DEL cart:u1
+curl https://shop.yourdomain/api/cart/u1
+<span class="o">{"user":"u1","items":[{"sku":"book","qty":1}],"source":"rds"}</span>
+kubectl logs -n shop -l app=cart --tail=5
+<span class="o">cart-7d9f4 CACHE HIT key=cart:u1
+cart-7d9f4 CACHE MISS key=cart:u1 loaded_from=rds refilled_ttl=60</span>`],
+['Checkout and trace one order ID','Pay with a Razorpay test card, then find order 42 in RDS, the worker logs and your inbox.',
+`curl -X POST https://shop.yourdomain/api/cart/u1/checkout
+<span class="o">{"order_id":42,"status":"PENDING","pay_url":"https://shop.yourdomain/order/42/pay"}</span>
+<span class="c"># open pay_url, pay with success@razorpay</span>
+kubectl run psql -n shop --rm -it --image=postgres:16 -- psql -h $env:RDS_HOST -U app shop -c "select id,status,razorpay_payment_id from orders where id=42"
+<span class="o"> 42 | PAID | pay_PxY12abc</span>
+kubectl logs -n shop -l app=order --tail=20 | Select-String "order_id=42"
+<span class="o">order-5c8 order_id=42 signature=valid status=PAID sqs_message_id=3f2a…</span>
+kubectl logs -n shop deploy/order-worker | Select-String "order_id=42"
+<span class="o">worker order_id=42 received from SQS
+worker order_id=42 published to SNS message_id=9b1c…</span>`],
+['Upload and fetch the order document','The key is stored in RDS; the file is fetched through a short-lived link.',
+`curl -X POST https://shop.yourdomain/order/42/document
+<span class="o">{"order_id":42,"document_key":"orders/42/receipt.pdf"}</span>
+curl https://shop.yourdomain/order/42/document
+<span class="o">{"order_id":42,"url":"https://shop-lab-docs….s3.amazonaws.com/orders/42/receipt.pdf?X-Amz-Expires=300…"}</span>
+<span class="c"># the bucket itself refuses anonymous access</span>
+curl -I https://shop-lab-docs….s3.amazonaws.com/orders/42/receipt.pdf
+<span class="o">HTTP/1.1 403 Forbidden</span>`],
+['Delete a pod, stay online','Keep calling the cart in one terminal while you delete a pod in another.',
+`<span class="c"># terminal 1</span>
+while ($true) { curl.exe -s -o NUL -w "%{http_code} " https://shop.yourdomain/api/cart/u1; sleep 1 }
+<span class="o">200 200 200 200 200 200 200 200</span>
+<span class="c"># terminal 2</span>
+kubectl delete pod -n shop cart-7d9f4-abcde
+kubectl get pods -n shop -l app=cart -w
+<span class="o">cart-7d9f4-abcde  1/1  Terminating   0  2h
+cart-7d9f4-xk2pq  0/1  ContainerCreating  0  1s
+cart-7d9f4-xk2pq  1/1  Running   0  9s</span>`]];
+document.getElementById('scenes').innerHTML=S.map((s,i)=>`<div class="card"><h3>Scene ${i+1}: ${s[0]}</h3><p>${s[1]}</p><pre>${s[2]}</pre></div>`).join('');
+
+const T=[
+['Site does not resolve','nslookup shop.yourdomain\nkubectl logs -n external-dns deploy/external-dns','ExternalDNS has no token or wrong domain filter'],
+['ALB returns 404 or 503','kubectl describe ingress -n shop','Path rule typo, pods not Ready, public subnets missing the elb tag'],
+['ALB returns 502','kubectl get endpoints -n shop\nkubectl describe pod -n shop &lt;pod&gt;','Readiness probe failing, wrong container port'],
+['Pod stuck in CreateContainerConfigError','kubectl get externalsecret -n shop','Kubernetes Secret not synced yet'],
+['ExternalSecret shows SecretSyncedError','kubectl describe externalsecret -n shop razorpay','AccessDenied (IAM or Pod Identity), wrong secret name or region, wrong property'],
+['Timeouts to RDS or Redis','kubectl exec -n shop deploy/cart -- nc -zv $RDS_HOST 5432','Security group does not allow the node security group'],
+['AccessDenied from S3 or SQS','kubectl logs -n shop -l app=order\naws eks list-pod-identity-associations --cluster-name shop-lab','Deployment uses the wrong service account, or the association is missing'],
+['Payment verify fails','kubectl logs -n shop -l app=order | Select-String verify','Key secret does not match the key id, or live keys mixed with test keys'],
+['No email arrives','aws sqs get-queue-attributes … ApproximateNumberOfMessages\nkubectl logs -n shop deploy/order-worker','Subscription not confirmed, worker missing sns:Publish, messages in the DLQ']];
+document.getElementById('tb').innerHTML=T.map(t=>`<tr><td>${t[0]}</td><td><code>${t[1].replace(/\n/g,'<br>')}</code></td><td>${t[2]}</td></tr>`).join('');
+
+const C=[['EKS control plane',2.40],['2 × t3.medium nodes',2.15],['NAT gateway',1.20],['Application Load Balancer',0.60],['RDS db.t4g.micro',0.45],['Redis cache.t4g.micro',0.45],['SQS, SNS, S3, ECR, secrets',0.10]];
+const tot=C.reduce((a,c)=>a+c[1],0);
+document.getElementById('costs').innerHTML=C.map(c=>`<div class="row"><span>${c[0]}</span><span class="m"><i style="width:${c[1]/2.4*100}%"></i></span><span class="v">$${c[1].toFixed(2)}</span></div>`).join('')+`<div class="row tot"><span>Total per day</span><span></span><span class="v">≈ $${tot.toFixed(2)}</span></div>`;
+
+document.querySelectorAll('pre').forEach(p=>{const b=document.createElement('button');b.className='cp';b.type='button';b.textContent='Copy';b.addEventListener('click',()=>{navigator.clipboard.writeText(p.innerText.replace(/^Copy\n?/,'').replace(/Copy$/,'')).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1500)},()=>{b.textContent='Select and copy'})});p.prepend(b)});
+}
+</script>
+</body>
+</html>

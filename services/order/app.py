@@ -1,0 +1,238 @@
+"""Order Service: /order
+
+  POST /order                    from Cart: insert PENDING order in RDS, create a Razorpay test order
+  GET  /order/<id>               order as JSON (status, payment id, SQS message id, document key)
+  GET  /order/<id>/pay           Razorpay Checkout page (Test Mode)
+  POST /order/<id>/verify        check the payment signature → PAID → message to SQS
+  POST /order/<id>/document      upload a file (multipart "file") or generate a receipt → private S3, key in RDS
+  GET  /order/<id>/document      look up the key in RDS → presigned S3 URL valid 5 minutes (?redirect=1 to follow)
+  GET  /healthz  /readyz
+
+AWS access (S3, SQS) comes from the pod's IAM role via EKS Pod Identity: boto3 finds the credentials
+itself, there are no keys in env vars or code.
+"""
+import hashlib
+import hmac
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+import boto3
+import requests
+from flask import Flask, abort, jsonify, redirect, render_template, request
+
+sys.path.insert(0, os.path.dirname(__file__))
+from shop_common import ensure_schema, make_pool, setup_logging  # noqa: E402
+
+log = setup_logging("order")
+app = Flask(__name__)
+
+REGION = os.environ.get("AWS_REGION", "ap-south-1")
+SQS_QUEUE_URL = os.environ.get("SQS_QUEUE_URL", "")
+S3_BUCKET = os.environ.get("S3_BUCKET", "")
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")  # https://shop.omverma.trade
+RZP_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "")
+RZP_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "")
+# offline = skip the Razorpay API (local tests without keys). Never set in the Helm chart.
+RZP_OFFLINE = os.environ.get("RAZORPAY_MODE", "") == "offline"
+PRESIGN_SECONDS = 300
+
+pool = make_pool()
+sqs = boto3.client("sqs", region_name=REGION) if SQS_QUEUE_URL else None
+s3 = boto3.client("s3", region_name=REGION) if S3_BUCKET else None
+if not sqs:
+    log.warning("SQS_QUEUE_URL not set: order events are logged, not sent (local mode)")
+if RZP_OFFLINE:
+    log.warning("RAZORPAY_MODE=offline: Razorpay API is not called (local mode)")
+
+
+def get_order(order_id: int) -> dict:
+    ensure_schema(pool, log)
+    with pool.connection() as conn:
+        row = conn.execute("SELECT * FROM orders WHERE id = %s", (order_id,)).fetchone()
+    if row is None:
+        abort(404, description=f"order {order_id} not found")
+    return row
+
+
+def as_json(o: dict) -> dict:
+    return {
+        "order_id": o["id"], "user_id": o["user_id"], "status": o["status"], "items": o["items"],
+        "amount_paise": o["amount_paise"], "currency": o["currency"],
+        "razorpay_order_id": o["razorpay_order_id"], "razorpay_payment_id": o["razorpay_payment_id"],
+        "sqs_message_id": o["sqs_message_id"], "document_key": o["document_key"],
+        "created_at": o["created_at"].isoformat(), "updated_at": o["updated_at"].isoformat(),
+    }
+
+
+def pay_url(order_id: int) -> str:
+    return f"{PUBLIC_BASE_URL or request.host_url.rstrip('/')}/order/{order_id}/pay"
+
+
+@app.errorhandler(404)
+def not_found(e):
+    return jsonify(error=str(e.description)), 404
+
+
+@app.post("/order")
+def create_order():
+    body = request.get_json(silent=True) or {}
+    user, items, amount = body.get("user_id"), body.get("items"), body.get("amount_paise")
+    if not user or not items or not isinstance(amount, int) or amount <= 0:
+        return jsonify(error="user_id, items and a positive amount_paise are required"), 400
+
+    ensure_schema(pool, log)
+    with pool.connection() as conn:  # 1. PENDING order first: we have a record even if Razorpay fails
+        order_id = conn.execute(
+            "INSERT INTO orders (user_id, items, amount_paise) VALUES (%s, %s, %s) RETURNING id",
+            (user, json.dumps(items), amount),
+        ).fetchone()["id"]
+    log.info("order_id=%d status=PENDING user=%s amount_paise=%d", order_id, user, amount)
+
+    # 2. Razorpay order: the amount is fixed server-side, the browser can't change it
+    if RZP_OFFLINE:
+        rzp_id = f"order_local_{order_id}"
+    else:
+        try:
+            r = requests.post(
+                "https://api.razorpay.com/v1/orders",
+                auth=(RZP_KEY_ID, RZP_KEY_SECRET),
+                json={"amount": amount, "currency": "INR", "receipt": f"order-{order_id}",
+                      "notes": {"order_id": str(order_id), "user_id": user}},
+                timeout=10,
+            )
+            r.raise_for_status()
+            rzp_id = r.json()["id"]
+        except requests.RequestException as e:
+            with pool.connection() as conn:
+                conn.execute("UPDATE orders SET status='FAILED', updated_at=now() WHERE id=%s", (order_id,))
+            log.error("order_id=%d razorpay create failed: %s", order_id, e)
+            return jsonify(error="payment provider error", order_id=order_id), 502
+
+    with pool.connection() as conn:
+        conn.execute("UPDATE orders SET razorpay_order_id=%s, updated_at=now() WHERE id=%s", (rzp_id, order_id))
+    log.info("order_id=%d razorpay_order_id=%s created", order_id, rzp_id)
+    return jsonify(order_id=order_id, status="PENDING", amount_paise=amount,
+                   razorpay_order_id=rzp_id, pay_url=pay_url(order_id)), 201
+
+
+@app.get("/order/<int:order_id>")
+def read_order(order_id):
+    return jsonify(as_json(get_order(order_id)))
+
+
+@app.get("/order/<int:order_id>/pay")
+def pay_page(order_id):
+    o = get_order(order_id)
+    return render_template("pay.html", o=o, key_id=RZP_KEY_ID, offline=RZP_OFFLINE)
+
+
+@app.post("/order/<int:order_id>/verify")
+def verify(order_id):
+    o = get_order(order_id)
+    body = request.get_json(silent=True) or {}
+    rzp_order = body.get("razorpay_order_id", "")
+    payment_id = body.get("razorpay_payment_id", "")
+    signature = body.get("razorpay_signature", "")
+
+    if o["status"] == "PAID":
+        return jsonify(as_json(o))  # idempotent: a double-click doesn't send a second event
+    if rzp_order != o["razorpay_order_id"]:
+        log.warning("order_id=%d verify rejected: razorpay_order_id mismatch", order_id)
+        return jsonify(error="razorpay_order_id does not belong to this order"), 400
+
+    # Razorpay signs "<razorpay_order_id>|<razorpay_payment_id>" with HMAC-SHA256 and our key secret.
+    expected = hmac.new(RZP_KEY_SECRET.encode(), f"{rzp_order}|{payment_id}".encode(), hashlib.sha256).hexdigest()
+    if not payment_id or not hmac.compare_digest(expected, signature):
+        log.warning("order_id=%d signature=invalid payment_id=%s", order_id, payment_id)
+        return jsonify(error="invalid payment signature"), 400
+
+    with pool.connection() as conn:
+        updated = conn.execute(
+            """UPDATE orders SET status='PAID', razorpay_payment_id=%s, updated_at=now()
+               WHERE id=%s AND status='PENDING' RETURNING id""",
+            (payment_id, order_id),
+        ).fetchone()
+    if not updated:  # another request marked it PAID a moment ago
+        return jsonify(as_json(get_order(order_id)))
+    log.info("order_id=%d signature=valid status=PAID payment_id=%s", order_id, payment_id)
+
+    event = {"type": "order.paid", "order_id": order_id, "user_id": o["user_id"],
+             "amount_paise": o["amount_paise"], "payment_id": payment_id,
+             "paid_at": datetime.now(timezone.utc).isoformat()}
+    msg_id = None
+    if sqs:
+        try:
+            msg_id = sqs.send_message(
+                QueueUrl=SQS_QUEUE_URL, MessageBody=json.dumps(event),
+                MessageAttributes={"order_id": {"DataType": "Number", "StringValue": str(order_id)}},
+            )["MessageId"]
+            with pool.connection() as conn:
+                conn.execute("UPDATE orders SET sqs_message_id=%s WHERE id=%s", (msg_id, order_id))
+            log.info("order_id=%d event sent to SQS sqs_message_id=%s", order_id, msg_id)
+        except Exception as e:  # noqa: BLE001 - payment is done; a failed event must not fail the request
+            log.error("order_id=%d SQS send failed: %s", order_id, e)
+    else:
+        log.info("order_id=%d event (local, not sent): %s", order_id, json.dumps(event))
+    return jsonify(as_json(get_order(order_id)))
+
+
+@app.post("/order/<int:order_id>/document")
+def upload_document(order_id):
+    o = get_order(order_id)
+    if not s3:
+        return jsonify(error="S3_BUCKET not configured"), 503
+    f = request.files.get("file")
+    if f and f.filename:
+        name = os.path.basename(f.filename).replace(" ", "_")[:100]
+        data, ctype = f.read(), f.mimetype or "application/octet-stream"
+    else:  # no file sent: generate a plain-text receipt from the order row
+        name, ctype = "receipt.txt", "text/plain; charset=utf-8"
+        lines = [f"Shop lab receipt for order {o['id']}", f"User: {o['user_id']}", f"Status: {o['status']}",
+                 f"Razorpay payment: {o['razorpay_payment_id'] or '-'}", "", "Items:"]
+        lines += [f"  {i['sku']} x {i['qty']}  Rs {i['qty'] * i['price_paise'] / 100:.2f}" for i in o["items"]]
+        lines += ["", f"Total: Rs {o['amount_paise'] / 100:.2f}", f"Generated: {datetime.now(timezone.utc).isoformat()}"]
+        data = "\n".join(lines).encode()
+    if len(data) > 5 * 1024 * 1024:
+        return jsonify(error="file larger than 5 MB"), 413
+
+    key = f"orders/{order_id}/{name}"
+    s3.put_object(Bucket=S3_BUCKET, Key=key, Body=data, ContentType=ctype)
+    with pool.connection() as conn:
+        conn.execute("UPDATE orders SET document_key=%s, updated_at=now() WHERE id=%s", (key, order_id))
+    log.info("order_id=%d document uploaded s3://%s/%s bytes=%d", order_id, S3_BUCKET, key, len(data))
+    return jsonify(order_id=order_id, document_key=key), 201
+
+
+@app.get("/order/<int:order_id>/document")
+def get_document(order_id):
+    o = get_order(order_id)
+    if not s3:
+        return jsonify(error="S3_BUCKET not configured"), 503
+    if not o["document_key"]:
+        return jsonify(error=f"order {order_id} has no document yet"), 404
+    url = s3.generate_presigned_url(
+        "get_object", Params={"Bucket": S3_BUCKET, "Key": o["document_key"]}, ExpiresIn=PRESIGN_SECONDS
+    )
+    log.info("order_id=%d document link issued key=%s expires_in=%ds", order_id, o["document_key"], PRESIGN_SECONDS)
+    if request.args.get("redirect"):
+        return redirect(url)
+    return jsonify(order_id=order_id, document_key=o["document_key"], url=url, expires_in=PRESIGN_SECONDS)
+
+
+@app.get("/healthz")
+def healthz():
+    return "ok"
+
+
+@app.get("/readyz")
+def readyz():
+    try:
+        ensure_schema(pool, log)
+        with pool.connection(timeout=3) as conn:
+            conn.execute("SELECT 1")
+    except Exception as e:  # noqa: BLE001
+        log.warning("not ready: %s", e)
+        return jsonify(ready=False, error=str(e)), 503
+    return jsonify(ready=True)

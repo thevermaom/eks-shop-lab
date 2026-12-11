@@ -1,0 +1,20 @@
+# Non-secret settings, shared by all three Deployments (envFrom). Secrets come separately from
+# the External Secrets-made Secrets db-credentials and razorpay.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-config
+data:
+  AWS_REGION: {{ .Values.region | quote }}
+  DB_HOST: {{ required "aws.rdsHost is required (values-aws.yaml)" .Values.aws.rdsHost | quote }}
+  DB_PORT: "5432"
+  DB_NAME: shop
+  DB_SSLMODE: require                         # RDS PostgreSQL 17 only accepts TLS connections
+  REDIS_URL: "rediss://{{ .Values.aws.redisHost }}:6379/0"   # rediss = TLS (ElastiCache transit encryption)
+  CART_TTL: {{ .Values.cartTtlSeconds | quote }}
+  # Cart → Order through the ClusterIP Service's in-cluster DNS name
+  ORDER_URL: "http://order-service.{{ .Release.Namespace }}.svc.cluster.local"
+  PUBLIC_BASE_URL: "https://{{ .Values.host }}"
+  SQS_QUEUE_URL: {{ .Values.aws.sqsQueueUrl | quote }}
+  SNS_TOPIC_ARN: {{ .Values.aws.snsTopicArn | quote }}
+  S3_BUCKET: {{ .Values.aws.s3Bucket | quote }}

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop lab cart</title>
+<style>
+  body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#dff1f7;color:#06222e}
+  main{max-width:720px;margin:0 auto;padding:24px 16px}
+  h1{font-size:30px;margin:0 0 4px}
+  .muted{color:#3b5a66;margin:0 0 20px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+  button,input{font:inherit;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #a9cfdc;background:#fff;color:#06222e}
+  button{cursor:pointer;font-weight:600}
+  button.go{background:#06222e;color:#fff;border-color:#06222e}
+  .card{background:#fff;border:1px solid #a9cfdc;border-radius:12px;padding:16px;margin-top:12px}
+  .src{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:600;font-size:14px}
+  .redis{background:#ff2e7e;color:#fff}.rds{background:#06222e;color:#fff}
+  table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #e2eef2}
+  td:last-child{text-align:right;white-space:nowrap}
+  pre{background:#041a23;color:#d9eef5;padding:12px;border-radius:8px;overflow-x:auto;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Shop lab cart</h1>
+  <p class="muted">Every read says where it came from: Redis (cached for 60 s) or RDS. Payments use Razorpay Test Mode.</p>
+  <div class="row"><label for="user">User</label><input id="user" value="u1" size="8"><button id="reload" type="button">Load cart</button></div>
+  <div class="row">
+    {% for sku, item in catalog.items() %}
+    <button type="button" data-sku="{{ sku }}">Add {{ item.name }} (₹{{ "%.2f"|format(item.price_paise / 100) }})</button>
+    {% endfor %}
+  </div>
+  <div class="card" id="cart">Loading…</div>
+  <div class="row" style="margin-top:14px"><button class="go" id="checkout" type="button">Checkout and pay</button></div>
+  <pre id="log"></pre>
+</main>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const base = '/api/cart/';
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const rupees = p => '₹' + (p / 100).toFixed(2);
+  const user = () => encodeURIComponent($('user').value.trim() || 'u1');
+  const note = (msg, data) => { $('log').textContent = msg + '\n' + JSON.stringify(data, null, 2); };
+
+  function render(c) {
+    const rows = c.items.map(i => `<tr><td>${esc(i.sku)} × ${i.qty}</td><td>${rupees(i.qty * i.price_paise)}</td></tr>`).join('');
+    $('cart').innerHTML = `<p>Source: <span class="src ${esc(c.source)}">${esc(c.source)}</span></p>` +
+      (rows ? `<table>${rows}<tr><td><b>Total</b></td><td><b>${rupees(c.total_paise)}</b></td></tr></table>` : '<p>Cart is empty.</p>');
+  }
+  async function load() {
+    const r = await fetch(base + user());
+    const c = await r.json(); render(c); note('GET ' + base + user(), c);
+  }
+  document.querySelectorAll('[data-sku]').forEach(b => b.addEventListener('click', async () => {
+    const r = await fetch(base + user() + '/items', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({sku: b.dataset.sku, qty: 1})});
+    const c = await r.json(); if (r.ok) render(c); note('POST ' + base + user() + '/items', c);
+  }));
+  $('checkout').addEventListener('click', async () => {
+    const r = await fetch(base + user() + '/checkout', {method: 'POST'});
+    const o = await r.json(); note('POST checkout', o);
+    if (r.ok && o.pay_url) location.href = o.pay_url;
+  });
+  $('reload').addEventListener('click', load);
+  load();
+}
+</script>
+</body>
+</html>

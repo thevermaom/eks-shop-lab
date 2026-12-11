@@ -1,0 +1,11 @@
+# AWS Load Balancer Controller: turns the shop Ingress into a real ALB (listeners, rules, target groups).
+# Its IAM role is linked to this service account by Pod Identity (terraform/iam.tf, lb_controller_pod_identity).
+# clusterName and vpcId are passed with --set by scripts/install-addons.ps1 (from terraform output).
+serviceAccount:
+  create: true
+  name: aws-load-balancer-controller   # must match the Pod Identity association
+region: ap-south-1
+replicaCount: 2
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 256Mi }

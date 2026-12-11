@@ -1,0 +1,39 @@
+# One public ALB for both services, built by the AWS Load Balancer Controller from this object.
+# ExternalDNS reads the host below and creates shop.omverma.trade → ALB in Cloudflare.
+#
+#   https://shop.omverma.trade/api/cart...  → cart-service  → cart pods
+#   https://shop.omverma.trade/order...     → order-service → order pods
+#   http://...                              → 301 to https
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shop
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing        # public ALB in subnets tagged kubernetes.io/role/elb
+    alb.ingress.kubernetes.io/target-type: ip                # traffic goes straight to pod IPs
+    alb.ingress.kubernetes.io/load-balancer-name: shop-lab
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: '443'
+    alb.ingress.kubernetes.io/certificate-arn: {{ required "aws.certificateArn is required" .Values.aws.certificateArn | quote }}
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/inbound-cidrs: {{ .Values.inboundCidrs | quote }}
+    # rolling updates and the pod-delete demo: stop sending to a removed pod after 15 s, check often
+    alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=15
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: '5'
+    alb.ingress.kubernetes.io/healthcheck-timeout-seconds: '3'
+    alb.ingress.kubernetes.io/healthy-threshold-count: '2'
+    alb.ingress.kubernetes.io/tags: project=shop-lab
+spec:
+  ingressClassName: alb
+  rules:
+    - host: {{ .Values.host }}
+      http:
+        paths:
+          - path: /api/cart
+            pathType: Prefix
+            backend:
+              service: { name: cart-service, port: { name: http } }
+          - path: /order
+            pathType: Prefix
+            backend:
+              service: { name: order-service, port: { name: http } }

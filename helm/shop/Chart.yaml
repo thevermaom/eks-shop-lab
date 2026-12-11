@@ -1,0 +1,6 @@
+apiVersion: v2
+name: shop
+description: Cart and Order services (+ SQS worker) for the EKS shop lab
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

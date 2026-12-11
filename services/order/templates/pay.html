@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pay for order {{ o.id }}</title>
+<style>
+  body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#dff1f7;color:#06222e}
+  main{max-width:560px;margin:0 auto;padding:24px 16px}
+  h1{font-size:30px;margin:0 0 4px}
+  .card{background:#fff;border:1px solid #a9cfdc;border-radius:12px;padding:16px;margin:16px 0}
+  .amt{font-size:40px;font-weight:700}
+  button{font:600 16px system-ui,sans-serif;min-height:48px;padding:0 20px;border-radius:10px;border:0;background:#06222e;color:#fff;cursor:pointer}
+  .note{font-size:14px;color:#3b5a66}
+  #status{font-weight:600}
+  pre{background:#041a23;color:#d9eef5;padding:12px;border-radius:8px;overflow-x:auto;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Order {{ o.id }}</h1>
+  <div class="card">
+    <div class="amt">₹{{ "%.2f"|format(o.amount_paise / 100) }}</div>
+    <p>Status: <span id="status">{{ o.status }}</span></p>
+    {% if o.status == 'PENDING' and not offline %}
+      <button id="pay" type="button">Pay with Razorpay (Test Mode)</button>
+    {% endif %}
+  </div>
+  {% if offline %}
+    <p class="note">Local offline mode: Razorpay is not called. Use real test keys in .env to see the checkout.</p>
+  {% else %}
+    <p class="note">Test Mode: no real money moves. Use UPI ID <b>success@razorpay</b>, or a test card from Razorpay's docs.</p>
+  {% endif %}
+  <pre id="log"></pre>
+</main>
+{% if o.status == 'PENDING' and not offline %}
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>
+{
+  const log = (m, d) => { document.getElementById('log').textContent = m + (d ? '\n' + JSON.stringify(d, null, 2) : ''); };
+  const rzp = new Razorpay({
+    key: {{ key_id | tojson }},
+    amount: {{ o.amount_paise }},
+    currency: 'INR',
+    order_id: {{ o.razorpay_order_id | tojson }},
+    name: 'Shop lab',
+    description: 'Order {{ o.id }}',
+    notes: {order_id: '{{ o.id }}'},
+    handler: async (resp) => {
+      // Razorpay hands back payment id + signature; the server checks the signature before marking PAID.
+      log('Verifying payment…');
+      const r = await fetch('/order/{{ o.id }}/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(resp)});
+      const d = await r.json();
+      document.getElementById('status').textContent = d.status || 'verification failed';
+      log(r.ok ? 'Payment verified' : 'Verification failed', d);
+      if (r.ok) document.getElementById('pay').remove();
+    },
+  });
+  rzp.on('payment.failed', e => log('Payment failed', e.error));
+  document.getElementById('pay').addEventListener('click', () => rzp.open());
+}
+</script>
+{% endif %}
+</body>
+</html>

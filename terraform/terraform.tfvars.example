@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (gitignored) and fill in:
+#   Copy-Item terraform.tfvars.example terraform.tfvars
+notification_email = "you@example.com" # SNS sends a confirmation link here; click it
+
+# Optional: keep SQS/SNS/Secrets Manager/STS traffic inside the VPC (~$2.20/day extra)
+# enable_interface_endpoints = true

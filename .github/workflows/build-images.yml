@@ -1,0 +1,86 @@
+# Builds the cart and order images and pushes them to ECR, tagged with the commit SHA.
+#
+# Runs on every push to main that touches the app code, or by hand (Actions tab → Run workflow,
+# or scripts/build-push.ps1). AWS access: GitHub OIDC → role shop-lab-github-actions (terraform/github.tf),
+# which may only push to the two ECR repos. No AWS keys are stored in this repo or its secrets.
+#
+# Repo variable AWS_ROLE_ARN (Settings → Secrets and variables → Actions → Variables) holds the role ARN:
+#   gh variable set AWS_ROLE_ARN --body "$(terraform -chdir=terraform output -raw github_actions_role_arn)"
+name: build-images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/**"
+      - "db/**"
+      - ".github/workflows/build-images.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # lets the job ask GitHub for an OIDC token to give to AWS
+  contents: read
+
+concurrency:
+  group: build-images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+
+jobs:
+  build:
+    name: build ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [cart, order]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Short SHA is the image tag
+        id: tag
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: AWS credentials from GitHub OIDC (no stored keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ECR tags are immutable: if this commit was already built (e.g. a re-run), skip instead of failing.
+      - name: Already built?
+        id: exists
+        run: |
+          if aws ecr describe-images --repository-name "shop-lab/${{ matrix.service }}" \
+               --image-ids imageTag="${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }} already in ECR, skipping build" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.found == 'false'
+
+      - name: Build and push
+        if: steps.exists.outputs.found == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .                                       # repo root: Dockerfiles copy shared code + db/schema.sql
+          file: services/${{ matrix.service }}/Dockerfile
+          platforms: linux/amd64                           # EKS nodes are t3.medium (x86_64)
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Summary
+        if: steps.exists.outputs.found == 'false'
+        run: |
+          echo "Pushed shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Deploy: helm upgrade --install shop helm/shop -n shop -f helm/shop/values-aws.yaml --set image.tag=${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"

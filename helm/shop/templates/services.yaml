@@ -1,0 +1,18 @@
+# ClusterIP Services: a stable virtual IP + DNS name in front of each app's pods, reachable only
+# inside the cluster. Cart calls order-service.shop.svc.cluster.local; the ALB uses the same Services
+# to find pod IPs (target-type ip sends traffic straight to the pods).
+{{- range $name := list "cart" "order" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-service
+  annotations:
+    # ALB health check per target group: only pods whose /readyz says OK get traffic
+    alb.ingress.kubernetes.io/healthcheck-path: /readyz
+spec:
+  type: ClusterIP
+  selector: { app: {{ $name }} }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+{{- end }}

@@ -1,0 +1,54 @@
+# Defaults for the shop chart. AWS-specific values (endpoints, ARNs, image registry) come from
+# values-aws.yaml, generated from Terraform outputs by scripts/helm-values.ps1. It holds resource
+# names and ARNs only (no secrets); see values-aws.example.yaml for its shape.
+#
+#   helm upgrade --install shop helm/shop -n shop --create-namespace -f helm/shop/values-aws.yaml --set image.tag=<git sha>
+
+host: shop.omverma.trade
+region: ap-south-1
+
+image:
+  registry: ""          # <account>.dkr.ecr.ap-south-1.amazonaws.com   (values-aws.yaml)
+  tag: latest           # set to the git SHA by scripts/build-push.ps1
+
+aws:
+  rdsHost: ""
+  rdsSecretArn: ""      # Secrets Manager secret RDS made for its master password
+  redisHost: ""
+  sqsQueueUrl: ""
+  snsTopicArn: ""
+  s3Bucket: ""
+  certificateArn: ""    # existing ACM cert: omverma.trade + *.omverma.trade
+
+cartTtlSeconds: 60
+
+# Who may reach the ALB. Open to everyone for the demo.
+inboundCidrs: 0.0.0.0/0
+
+# How often External Secrets re-reads Secrets Manager.
+secretRefreshInterval: 1h
+
+apps:
+  cart:
+    image: cart
+    replicas: 2
+    serviceAccount: cart
+    http: true
+    secrets: [db-credentials]
+  order:
+    image: order
+    replicas: 2
+    serviceAccount: order
+    http: true
+    secrets: [db-credentials, razorpay]
+  order-worker:
+    image: order                    # same image as order, different command
+    command: ["python", "worker.py"]
+    replicas: 1
+    serviceAccount: order-worker
+    http: false
+    secrets: []
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits: { memory: 256Mi }

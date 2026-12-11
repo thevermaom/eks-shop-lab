@@ -1,0 +1,8 @@
+.git
+terraform
+helm
+docs
+scripts
+**/__pycache__
+**/*.pyc
+.env
