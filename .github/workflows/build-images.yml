@@ -1,195 +1,94 @@
-# CI/CD: builds the cart and order images, pushes them to ECR tagged with the commit SHA (job "build"),
-# then rolls the new tag out to EKS with Helm (job "deploy").
+# CI/CD for the shop app. On every push to main that changes the app:
+#   1. build:  build the cart and order Docker images and push them to ECR
+#   2. deploy: tell the EKS cluster to run the new images (helm upgrade)
 #
-#   push to main ─→ build cart ─┐
-#                 └→ build order ┴─→ deploy: helm upgrade shop --set image.tag=<sha7> --wait
-#                                            (fails → Helm rolls back to the previous revision)
-#
-# Runs on every push to main that touches the app code, or by hand (Actions tab → Run workflow,
-# or scripts/build-push.ps1). AWS access: GitHub OIDC → role shop-lab-github-actions (terraform/github.tf),
-# which may push to the two ECR repos and, through an EKS access entry (terraform/eks.tf), edit workloads
-# in the cluster. No AWS keys are stored in this repo or its secrets.
-#
-# Repo variable AWS_ROLE_ARN (Settings → Secrets and variables → Actions → Variables) holds the role ARN:
-#   gh variable set AWS_ROLE_ARN --body "$(terraform -chdir=terraform output -raw github_actions_role_arn)"
-#
-# The deploy job UPGRADES an existing release; it never does the first install. Install once by hand
-# (README step 5): that first install stores the account-specific values (registry, RDS host, ARNs from
-# values-aws.yaml, which is not in Git). Every deploy after that reuses them and only changes image.tag.
+# Images are tagged with the first 7 characters of the commit ID, e.g. shop-lab/cart:350276c.
+# AWS login uses GitHub OIDC: no passwords are stored. The role's ARN is the repo variable AWS_ROLE_ARN.
+# The app must be installed once by hand first (README step 5); after that, every push updates it.
 
-# The workflow's name, shown in the Actions tab.
 name: build-and-deploy
 
-# When it runs.
+# When to run.
 on:
-  # On a push...
   push:
-    # ...to the main branch...
     branches: [main]
-    # ...but only if one of these paths changed (editing the README doesn't rebuild images).
-    paths:
-      - "services/**"
-      - "db/**"
-      - ".github/workflows/build-images.yml"
-  # Also allow starting it by hand.
-  workflow_dispatch:
+    paths: ["services/**", "db/**", ".github/workflows/build-images.yml"]
+  workflow_dispatch: # adds a "Run workflow" button in the Actions tab
 
-# What the job's GitHub token may do.
+# What the run may do.
 permissions:
-  # Lets the job ask GitHub for an OIDC token to give to AWS.
-  id-token: write
-  # Read the repo's code.
-  contents: read
+  id-token: write # log in to AWS with OIDC
+  contents: read  # read the code
 
-# Never run two builds of the same branch at once; queue the second instead of cancelling the first.
-concurrency:
-  group: build-images-${{ github.ref }}
-  cancel-in-progress: false
+# One run at a time: a second push waits for the first run to finish.
+concurrency: build-and-deploy
 
-# Variables available to every step.
 env:
   AWS_REGION: ap-south-1
-  # The EKS cluster, Helm release and namespace the deploy job updates.
-  CLUSTER_NAME: shop-lab
-  RELEASE: shop
-  NAMESPACE: shop
 
-# The work to do.
 jobs:
   build:
-    # Job name, e.g. "build cart".
-    name: build ${{ matrix.service }}
-    # Run on a fresh Linux machine provided by GitHub.
     runs-on: ubuntu-latest
-    # "Matrix": run this job twice in parallel, once with service=cart and once with service=order.
     strategy:
       matrix:
-        service: [cart, order]
+        service: [cart, order] # this job runs twice, side by side: once per service
     steps:
-      # 1. Download the repo's code onto the machine.
-      - uses: actions/checkout@v4
+      - name: Get the code
+        uses: actions/checkout@v4
 
-      # 2. The first 7 characters of the commit ID become the image tag (e.g. 8fddd97).
-      - name: Short SHA is the image tag
-        id: tag
-        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-      # 3. Log in to AWS: show GitHub's OIDC token to AWS and get 1-hour credentials for the role.
-      - name: AWS credentials from GitHub OIDC (no stored keys)
+      - name: Log in to AWS
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # 4. Log Docker in to our ECR registry.
       - name: Log in to ECR
         id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # 5. ECR tags are immutable: if this commit was already built (e.g. a re-run), skip instead of failing.
-      - name: Already built?
-        id: exists
+      - name: Build and push the image
         run: |
-          # Ask ECR whether an image with this tag exists (output thrown away; only success/failure matters).
-          if aws ecr describe-images --repository-name "shop-lab/${{ matrix.service }}" \
-               --image-ids imageTag="${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
-            # It exists: remember that, and note it in the run's summary page.
-            echo "found=true" >> "$GITHUB_OUTPUT"
-            echo "shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }} already in ECR, skipping build" >> "$GITHUB_STEP_SUMMARY"
-          else
-            # It doesn't: the next steps will build it.
-            echo "found=false" >> "$GITHUB_OUTPUT"
+          TAG=${GITHUB_SHA::7}
+          REPO=shop-lab/${{ matrix.service }}
+          IMAGE=${{ steps.ecr.outputs.registry }}/$REPO:$TAG
+
+          # ECR refuses the same tag twice. If this commit was already built (e.g. a re-run), stop here.
+          if aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$TAG" > /dev/null 2>&1; then
+            echo "$IMAGE already exists, skipping"
+            exit 0
           fi
 
-      # 6. Set up Docker Buildx (the modern image builder). Only if we need to build.
-      - uses: docker/setup-buildx-action@v3
-        if: steps.exists.outputs.found == 'false'
-
-      # 7. Build the image and push it to ECR.
-      - name: Build and push
-        if: steps.exists.outputs.found == 'false'
-        uses: docker/build-push-action@v6
-        with:
-          # Build from the repo root: the Dockerfiles copy shared code + db/schema.sql.
-          context: .
-          # Which Dockerfile (services/cart/Dockerfile or services/order/Dockerfile).
-          file: services/${{ matrix.service }}/Dockerfile
-          # EKS nodes are t3.medium (x86_64), so build for that.
-          platforms: linux/amd64
-          # Upload when done.
-          push: true
-          # Full image name, e.g. <account>.dkr.ecr.ap-south-1.amazonaws.com/shop-lab/cart:8fddd97
-          tags: ${{ steps.ecr.outputs.registry }}/shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }}
-          # Reuse unchanged layers from earlier builds (GitHub's cache), so rebuilds take seconds.
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
-
-      # 8. Write what was pushed to the run's summary page.
-      - name: Summary
-        if: steps.exists.outputs.found == 'false'
-        run: echo "Pushed shop-lab/${{ matrix.service }}:${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          docker build -t "$IMAGE" -f services/${{ matrix.service }}/Dockerfile .
+          docker push "$IMAGE"
 
   deploy:
-    name: deploy to EKS
-    # Start only after BOTH matrix builds succeeded: never deploy a tag that is missing from ECR.
-    needs: build
+    needs: build # start only after both images are pushed
     runs-on: ubuntu-latest
     steps:
-      # 1. The Helm chart lives in the repo (helm/shop), so check it out.
-      - uses: actions/checkout@v4
+      - name: Get the code (the Helm chart is in helm/shop)
+        uses: actions/checkout@v4
 
-      # 2. Same tag the build job used: the short commit SHA.
-      - name: Short SHA is the image tag
-        id: tag
-        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-      # 3. Same OIDC login as the build job, same role.
-      - name: AWS credentials from GitHub OIDC (no stored keys)
+      - name: Log in to AWS
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # 4. Pin Helm to the version used from the laptop, so both sides store releases the same way.
-      - uses: azure/setup-helm@v4
+      - name: Install Helm
+        uses: azure/setup-helm@v4
         with:
-          version: v4.3.2
+          version: v4.3.2 # same version as on the laptop
 
-      # 5. Write ~/.kube/config for the cluster. It calls `aws eks get-token` with the role's credentials;
-      #    the cluster lets the role in through its access entry (terraform/eks.tf).
-      - name: kubeconfig for ${{ env.CLUSTER_NAME }}
-        run: aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
+      - name: Connect to the EKS cluster
+        run: aws eks update-kubeconfig --name shop-lab --region "$AWS_REGION"
 
-      # 6. The first install is done by hand (see the top of this file). Stop with a clear message if it's missing.
-      - name: Release exists?
+      # --reset-then-reuse-values  keep the settings from the first install, change only the image tag
+      # --wait                     wait until the new pods are ready
+      # --rollback-on-failure      if they never get ready, go back to the previous version
+      - name: Deploy the new images
         run: |
-          if ! helm status "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1; then
-            echo "::error::Helm release $RELEASE not found in namespace $NAMESPACE. Do the first install by hand (README step 5), then re-run."
-            exit 1
-          fi
-
-      # 7. Roll out the new tag.
-      #    --reset-then-reuse-values: take the chart's current defaults, then the values the release was
-      #                               installed with (registry, RDS host, ARNs...), then the --set below.
-      #    --wait:                    wait until the new pods are Ready (readiness probes pass).
-      #    --rollback-on-failure:     if they never get Ready within the timeout, go back to the previous revision.
-      - name: helm upgrade
-        run: |
-          helm upgrade "$RELEASE" helm/shop -n "$NAMESPACE" \
+          helm upgrade shop helm/shop -n shop \
             --reset-then-reuse-values \
-            --set image.tag="${{ steps.tag.outputs.tag }}" \
+            --set image.tag=${GITHUB_SHA::7} \
             --wait --timeout 5m \
             --rollback-on-failure
-
-      # 8. What is running now, on the run's summary page.
-      - name: Summary
-        if: always()
-        run: |
-          {
-            echo "### Deploy ${{ steps.tag.outputs.tag }}"
-            echo '```'
-            helm history "$RELEASE" -n "$NAMESPACE" --max 3 || true
-            echo
-            kubectl get deploy -n "$NAMESPACE" -o wide || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"

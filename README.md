@@ -146,7 +146,7 @@ characters of the commit SHA. To build on demand and wait for it:
 Re-running a commit that is already in ECR skips the build (ECR tags are immutable). Logs: the
 repo's Actions tab, or `gh run view --log-failed`.
 
-Until step 5 has installed the app once, the workflow's **deploy** job fails with "release not found".
+Until step 5 has installed the app once, the workflow's **deploy** job fails with `"shop" has no deployed releases`.
 That is expected: the first install has to come from your laptop, because it needs `values-aws.yaml`
 (account-specific, not in Git).
 
