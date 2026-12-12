@@ -231,7 +231,7 @@ limit; logs: errors from every pod, all logs with a search box.
 | `shop_active_users` | cart (Redis sorted set `shop:active_users`) | users who used their cart in the last 15 minutes |
 | `shop_http_requests_total{service,status}` | cart, order | +1 per HTTP answer (health checks not counted) |
 
-**Alerts** go to the existing Slack contact point `slack-pdf-alerts`:
+**Alerts** go to the Slack contact point `shop-cart` (Slack channel `#shop-cart`):
 
 | Alert | Fires when |
 |---|---|
@@ -286,7 +286,7 @@ Work from the outside in: DNS → ALB → Service/pods → the AWS service the p
 | Payment verify 400 | `kubectl logs -n shop -l app=order \| Select-String verify` | Key secret doesn't match the key id |
 | No email | worker logs; `aws sqs get-queue-attributes` on the DLQ | Subscription not confirmed, messages in the DLQ |
 | Grafana panels say "No data" | `kubectl logs -n monitoring ds/alloy -c alloy \| Select-String 'level=error'`; `kubectl port-forward -n monitoring ds/alloy 12345` | Secret `grafana-cloud` not synced (`kubectl get externalsecret -n monitoring`), wrong push URL/user, token lacks metrics:write/logs:write; app panels: new image not deployed yet |
-| Alert fires but Slack is silent | Grafana → Alerting → Contact points → `slack-pdf-alerts` → Test | Webhook revoked; rule's contact point changed in the UI |
+| Alert fires but Slack is silent | Grafana → Alerting → Contact points → `shop-cart` → Test | Webhook revoked; rule's contact point changed in the UI |
 
 ## Clean up
 

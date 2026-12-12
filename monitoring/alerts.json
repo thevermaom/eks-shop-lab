@@ -15,7 +15,8 @@
       "labels": { "severity": "critical" },
       "annotations": {
         "summary": "{{ printf \"%.0f\" $values.A.Value }} payments failed in the last 10 minutes.",
-        "__dashboardUid__": "shop-app"
+        "__dashboardUid__": "shop-app",
+        "__panelId__": "7"
       },
       "notification_settings": { "receiver": "__CONTACT_POINT__" },
       "data": [
@@ -53,7 +54,8 @@
       "labels": { "severity": "warning" },
       "annotations": {
         "summary": "{{ $labels.service }}: {{ printf \"%.1f\" $values.A.Value }}% of requests are failing with 5xx.",
-        "__dashboardUid__": "shop-app"
+        "__dashboardUid__": "shop-app",
+        "__panelId__": "11"
       },
       "notification_settings": { "receiver": "__CONTACT_POINT__" },
       "data": [
@@ -91,7 +93,8 @@
       "labels": { "severity": "warning" },
       "annotations": {
         "summary": "{{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) uses {{ printf \"%.0f\" $values.A.Value }}% of its memory limit; at 100% it is OOMKilled.",
-        "__dashboardUid__": "shop-infra"
+        "__dashboardUid__": "shop-infra",
+        "__panelId__": "9"
       },
       "notification_settings": { "receiver": "__CONTACT_POINT__" },
       "data": [

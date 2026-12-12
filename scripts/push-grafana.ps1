@@ -4,7 +4,7 @@
     $env:GRAFANA_SA_TOKEN = "glsa_..."    # Grafana -> Administration -> Service accounts -> Add (role Admin) -> Add token
     .\scripts\push-grafana.ps1
 
-  Alerts go to the Slack contact point that already exists: slack-pdf-alerts.
+  Alerts go to the Slack contact point "shop-cart" (Grafana -> Alerting -> Contact points).
 #>
 
 # Stop at the first error.
@@ -20,13 +20,24 @@ $auth = @{ Authorization = "Bearer $env:GRAFANA_SA_TOKEN" }
 
 # Helper: call the Grafana API with a JSON body (sent as UTF-8 so the rupee sign survives).
 function Send-Grafana($method, $path, $json, $extraHeaders = @{}) {
-    Invoke-RestMethod -Uri "$grafana$path" -Method $method -Headers ($auth + $extraHeaders) `
-        -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($json))
+    try {
+        Invoke-RestMethod -Uri "$grafana$path" -Method $method -Headers ($auth + $extraHeaders) `
+            -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($json))
+    }
+    catch {
+        # PowerShell hides Grafana's answer; read it so the error says WHY (e.g. missing permission).
+        $answer = if ($_.Exception.Response) { (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } else { '' }
+        throw "Grafana refused $method $path : $($_.Exception.Message) $answer"
+    }
 }
 
-# 1. Folder "Shop lab": create it once (an error here just means it exists already).
-try { Send-Grafana POST '/api/folders' '{"uid":"shop-lab","title":"Shop lab"}' | Out-Null; Write-Host 'Created folder Shop lab' }
-catch { Write-Host 'Folder Shop lab already exists' }
+# 0. Check it is the right kind of token.
+if ($env:GRAFANA_SA_TOKEN -notlike 'glsa_*') { throw 'This needs a SERVICE ACCOUNT token (starts with glsa_), not the glc_ token Alloy uses.' }
+
+# 1. Folder "Shop lab": create it only if it isn't there yet.
+$folders = Invoke-RestMethod -Uri "$grafana/api/folders" -Headers $auth | ForEach-Object { $_ }
+if ($folders | Where-Object { $_.uid -eq 'shop-lab' }) { Write-Host 'Folder Shop lab already exists' }
+else { Send-Grafana POST '/api/folders' '{"uid":"shop-lab","title":"Shop lab"}' | Out-Null; Write-Host 'Created folder Shop lab' }
 
 # 2. Dashboards: wrap each file in {"dashboard": ..., "folderUid": ..., "overwrite": true} and upload it.
 foreach ($file in 'dashboard-app.json', 'dashboard-infra.json') {
@@ -41,7 +52,7 @@ $prom = $sources | ForEach-Object { $_ } | Where-Object { $_.name -match '^grafa
 Write-Host "Prometheus data source: $($prom.name)"
 
 # Fill the placeholders in alerts.json: data source id, folder, Slack contact point.
-$rules = (Get-Content (Join-Path $folder 'alerts.json') -Raw -Encoding UTF8).Replace('__PROM_UID__', $prom.uid).Replace('__FOLDER_UID__', 'shop-lab').Replace('__CONTACT_POINT__', 'slack-pdf-alerts')
+$rules = (Get-Content (Join-Path $folder 'alerts.json') -Raw -Encoding UTF8).Replace('__PROM_UID__', $prom.uid).Replace('__FOLDER_UID__', 'shop-lab').Replace('__CONTACT_POINT__', 'shop-cart')
 
 # Upload the whole rule group (creates it the first time, replaces it after).
 # X-Disable-Provenance: true = the rules stay editable in the Grafana UI.
