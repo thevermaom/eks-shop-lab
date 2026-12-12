@@ -26,20 +26,22 @@ concurrency: build-and-deploy
 env:
   AWS_REGION: ap-south-1
 
-jobs:
-  build:
+jobs:                         # a workflow is made of jobs 
+  build:                      # build is tha job name 
     runs-on: ubuntu-latest
     strategy:
       matrix:
         service: [cart, order] # this job runs twice, side by side: once per service
     steps:
       - name: Get the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4   #actions/checkout@v4 is GitHub's official action that copies your repo onto the machine. @v4 is its version.
+
 
       - name: Log in to AWS
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}           # github variable, set in the repo's secret section .
+
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Log in to ECR
@@ -48,11 +50,12 @@ jobs:
 
       - name: Build and push the image
         run: |
-          TAG=${GITHUB_SHA::7}
-          REPO=shop-lab/${{ matrix.service }}
-          IMAGE=${{ steps.ecr.outputs.registry }}/$REPO:$TAG
+          TAG=${GITHUB_SHA::7}                                 # GITHUB_SHA is the full commit ID, which GitHub sets automatically                  
+          REPO=shop-lab/${{ matrix.service }}                  # This becomes shop-lab/cart or shop-lab/order, the ECR repository name.
+          IMAGE=${{ steps.ecr.outputs.registry }}/$REPO:$TAG   # This builds the full image name from the ECR step's output, e.g. 430013478045.dkr.ecr.ap-south-1.amazonaws.com/shop-lab/cart:4de35d3
 
           # ECR refuses the same tag twice. If this commit was already built (e.g. a re-run), stop here.
+
           if aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$TAG" > /dev/null 2>&1; then
             echo "$IMAGE already exists, skipping"
             exit 0
@@ -80,13 +83,14 @@ jobs:
           version: v4.3.2 # same version as on the laptop
 
       - name: Connect to the EKS cluster
-        run: aws eks update-kubeconfig --name shop-lab --region "$AWS_REGION"
+        run: aws eks update-kubeconfig --name shop-lab --region "$AWS_REGION" 
 
       # --reset-then-reuse-values  keep the settings from the first install, change only the image tag
       # --wait                     wait until the new pods are ready
       # --rollback-on-failure      if they never get ready, go back to the previous version
       - name: Deploy the new images
         run: |
+          # --set image.tag is the only thing that changes: the image tag, e.g. 4de35d3. Kubernetes sees the new tag and replaces the pods one by one.
           helm upgrade shop helm/shop -n shop \
             --reset-then-reuse-values \
             --set image.tag=${GITHUB_SHA::7} \
