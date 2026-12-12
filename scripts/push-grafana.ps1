@@ -67,3 +67,4 @@ Write-Host 'Slack message template "shop" uploaded.' -ForegroundColor Green
 Write-Host 'Once only: Alerting -> Contact points -> shop-cart -> Edit -> Optional Slack settings:'
 Write-Host '   Title     = {{ template "shop.title" . }}'
 Write-Host '   Text Body = {{ template "shop.text" . }}'
+Write-Host '   Disable resolved message = ON'

@@ -4,22 +4,18 @@
   Used by contact point shop-cart: Optional Slack settings ->
       Title     = {{ template "shop.title" . }}
       Text Body = {{ template "shop.text" . }}
+      Disable resolved message = ON (only the problem is sent, no "back to normal" message)
 
   The words come from each alert's annotations in monitoring/alerts.json:
-      summary  = what happened        action = what to do        resolved = the "all good again" sentence
+      summary = what happened        action = what to do
 */}}
 
-{{/* Title line. "firing" = the problem is happening now; otherwise it has stopped. */}}
-{{ define "shop.title" }}{{ if eq .Status "firing" }}🔴 Problem: {{ else }}✅ Back to normal: {{ end }}{{ .CommonLabels.alertname }}{{ end }}
+{{/* Title line, e.g. "🔴 Problem: Many payments are failing" */}}
+{{ define "shop.title" }}🔴 Problem: {{ .CommonLabels.alertname }}{{ end }}
 
-{{/* Message body: one short block per alert. */}}
-{{ define "shop.text" }}{{ range .Alerts }}
-{{- if eq .Status "firing" -}}
+{{/* Message body: for each alert, what happened, what to do, and a link to its chart. */}}
+{{ define "shop.text" }}{{ range .Alerts.Firing }}
 *What happened:* {{ .Annotations.summary }}
 *What to do:* {{ .Annotations.action }}
-{{- else -}}
-{{ .Annotations.resolved }}
-{{- end }}
-{{/* Link to the chart (the panel if known, else the dashboard). */ -}}
 {{ if .PanelURL }}<{{ .PanelURL }}|Open the chart in Grafana>{{ else if .DashboardURL }}<{{ .DashboardURL }}|Open the dashboard in Grafana>{{ end }}
 {{ end }}{{ end }}

@@ -241,8 +241,8 @@ limit; logs: errors from every pod, all logs with a search box.
      payment could not be verified, payment service unreachable).
 2. **Grafana alerts** when something is wrong for a while (contact point `shop-cart`, words from
    `monitoring/alerts.json`, layout from `monitoring/slack-message.tmpl`):
-   `🔴 Problem: ...` with *What happened* / *What to do* and a link to the chart, then
-   `✅ Back to normal: ...` when it stops.
+   `🔴 Problem: ...` with *What happened* / *What to do* and a link to the chart. No "back to normal"
+   message is sent (contact point setting *Disable resolved message*).
 
 | Alert | Fires when |
 |---|---|
@@ -252,7 +252,7 @@ limit; logs: errors from every pod, all logs with a search box.
 
 Set up once: `.\scripts\set-secrets.ps1 -Only slack` (the channel's webhook URL), and in Grafana:
 Alerting → Contact points → `shop-cart` → Edit → Optional Slack settings → Title
-`{{ template "shop.title" . }}`, Text Body `{{ template "shop.text" . }}`.
+`{{ template "shop.title" . }}`, Text Body `{{ template "shop.text" . }}`, and tick **Disable resolved message**.
 
 Try it: on an order's pay page press **Pay**: Slack shows ✅ Payment received. Press **Simulate a declined
 card** three times: three ❌ messages, then `🔴 Problem: Many payments are failing` 1–3 minutes later.
