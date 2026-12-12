@@ -1,0 +1,121 @@
+{
+  "title": "shop-lab",
+  "folderUid": "__FOLDER_UID__",
+  "interval": 60,
+  "rules": [
+    {
+      "uid": "shop-payment-failures",
+      "title": "Payment failures",
+      "folderUID": "__FOLDER_UID__",
+      "ruleGroup": "shop-lab",
+      "condition": "C",
+      "for": "0s",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": { "severity": "critical" },
+      "annotations": {
+        "summary": "{{ printf \"%.0f\" $values.A.Value }} payments failed in the last 10 minutes.",
+        "__dashboardUid__": "shop-app"
+      },
+      "notification_settings": { "receiver": "__CONTACT_POINT__" },
+      "data": [
+        {
+          "refId": "A",
+          "relativeTimeRange": { "from": 600, "to": 0 },
+          "datasourceUid": "__PROM_UID__",
+          "model": {
+            "refId": "A",
+            "expr": "sum(increase(shop_payments_total{cluster=\"shop-lab\",result=\"failed\"}[10m]))",
+            "instant": true
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "threshold",
+            "expression": "A",
+            "conditions": [ { "evaluator": { "type": "gt", "params": [2] } } ]
+          }
+        }
+      ]
+    },
+    {
+      "uid": "shop-http-5xx",
+      "title": "Shop 5xx error rate",
+      "folderUID": "__FOLDER_UID__",
+      "ruleGroup": "shop-lab",
+      "condition": "C",
+      "for": "5m",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": { "severity": "warning" },
+      "annotations": {
+        "summary": "{{ $labels.service }}: {{ printf \"%.1f\" $values.A.Value }}% of requests are failing with 5xx.",
+        "__dashboardUid__": "shop-app"
+      },
+      "notification_settings": { "receiver": "__CONTACT_POINT__" },
+      "data": [
+        {
+          "refId": "A",
+          "relativeTimeRange": { "from": 300, "to": 0 },
+          "datasourceUid": "__PROM_UID__",
+          "model": {
+            "refId": "A",
+            "expr": "100 * sum by (service) (rate(shop_http_requests_total{cluster=\"shop-lab\",status=~\"5..\"}[5m])) / clamp_min(sum by (service) (rate(shop_http_requests_total{cluster=\"shop-lab\"}[5m])), 0.0001)",
+            "instant": true
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "threshold",
+            "expression": "A",
+            "conditions": [ { "evaluator": { "type": "gt", "params": [5] } } ]
+          }
+        }
+      ]
+    },
+    {
+      "uid": "shop-memory-limit",
+      "title": "Container memory near its limit",
+      "folderUID": "__FOLDER_UID__",
+      "ruleGroup": "shop-lab",
+      "condition": "C",
+      "for": "5m",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": { "severity": "warning" },
+      "annotations": {
+        "summary": "{{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) uses {{ printf \"%.0f\" $values.A.Value }}% of its memory limit; at 100% it is OOMKilled.",
+        "__dashboardUid__": "shop-infra"
+      },
+      "notification_settings": { "receiver": "__CONTACT_POINT__" },
+      "data": [
+        {
+          "refId": "A",
+          "relativeTimeRange": { "from": 300, "to": 0 },
+          "datasourceUid": "__PROM_UID__",
+          "model": {
+            "refId": "A",
+            "expr": "100 * max by (namespace, pod, container) (container_memory_working_set_bytes{cluster=\"shop-lab\",container!=\"\"}) / max by (namespace, pod, container) (container_spec_memory_limit_bytes{cluster=\"shop-lab\",container!=\"\"} > 0)",
+            "instant": true
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "threshold",
+            "expression": "A",
+            "conditions": [ { "evaluator": { "type": "gt", "params": [90] } } ]
+          }
+        }
+      ]
+    }
+  ]
+}

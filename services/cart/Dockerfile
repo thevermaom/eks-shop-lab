@@ -31,5 +31,6 @@ USER 10001
 # Document that the app listens on port 8000.
 EXPOSE 8000
 # Start command: gunicorn (a production web server) runs app.py's "app" on port 8000,
-# 2 processes × 4 threads per pod; access log to stdout so kubectl logs shows each request.
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "--access-logfile", "-", "app:app"]
+# 1 process × 8 threads per pod; access log to stdout so kubectl logs shows each request.
+# One process (not two) so the Prometheus counters for /metrics live in one place.
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "8", "--access-logfile", "-", "app:app"]

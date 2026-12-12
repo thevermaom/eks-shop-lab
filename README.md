@@ -37,12 +37,13 @@ ALB (public subnets, HTTPS with ACM *.omverma.trade, HTTP→HTTPS redirect)
 | `terraform/` | VPC, EKS, RDS, Redis, SQS/SNS, S3, ECR, IAM (Pod Identity), Secrets Manager. State in S3 `omverma-tfstate` |
 | `services/cart/` | Cart Service (Flask): cache-aside over RDS, checkout calls Order |
 | `services/order/` | Order Service (Flask) + `worker.py` (SQS → SNS), Razorpay checkout page |
-| `services/common/` | Logging, Postgres pool, schema bootstrap, shared by both images |
+| `services/common/` | Logging, Postgres pool, schema bootstrap, `/metrics` page, shared by both images |
 | `db/schema.sql` | Tables `cart_items`, `orders` (applied automatically at start-up) |
 | `helm/shop/` | The app chart: Deployments, ClusterIP Services, Ingress, ExternalSecrets, PDBs |
 | `helm/addons/` | Values for External Secrets, AWS Load Balancer Controller, ExternalDNS |
+| `monitoring/` | Alloy settings, 2 Grafana dashboards, alert rules (Grafana Cloud) |
 | `.github/workflows/build-images.yml` | CI/CD: on every push to main, builds both images, pushes them to ECR, then `helm upgrade`s the cluster to the new tag (GitHub OIDC, no stored keys) |
-| `scripts/` | `local-test`, `set-secrets`, `install-addons`, `build-push`, `demo` |
+| `scripts/` | `local-test`, `set-secrets`, `install-addons`, `push-grafana`, `build-push`, `demo` |
 | `docs/demo-logs/` | Output of the demo run |
 
 ## What each Kubernetes piece does here
@@ -92,7 +93,7 @@ $0.45 each). Destroy the same day.
 | `data.tf` | RDS PostgreSQL 17 (password managed by RDS in Secrets Manager), Redis 7.1 with TLS; both only reachable from the node security group |
 | `messaging.tf` | SQS + DLQ, SNS + email subscription, private S3 bucket, ECR repos, lookup of the existing ACM certificate |
 | `iam.tf` | Pod Identity roles: order, order-worker, external-secrets, aws-load-balancer-controller |
-| `secrets.tf` | Empty secrets `shop/razorpay`, `shop/cloudflare` |
+| `secrets.tf` | Empty secrets `shop/razorpay`, `shop/cloudflare`, `shop/grafana-cloud` |
 | `github.tf` | IAM role `shop-lab-github-actions`: only `main` of `thevermaom/eks-shop-lab` may assume it (GitHub OIDC), only to push to the two ECR repos |
 
 ```powershell
@@ -111,8 +112,8 @@ Then click **Confirm subscription** in the email from AWS Notifications.
 
 ```powershell
 cd A:\Resume\application
-.\scripts\set-secrets.ps1 -MockRazorpay   # generated signing secret for the simulated gateway + hidden prompt for the Cloudflare token
-# with real Razorpay test keys instead:  .\scripts\set-secrets.ps1   (prompts for key id, secret and token)
+.\scripts\set-secrets.ps1 -MockRazorpay   # generated signing secret for the simulated gateway + prompts for the Cloudflare token and Grafana Cloud
+# with real Razorpay test keys instead:  .\scripts\set-secrets.ps1   (prompts for key id, secret, token and Grafana Cloud)
 ```
 
 ### 3. Cluster add-ons
@@ -172,12 +173,74 @@ rolls back to the previous revision.
 Checks:
 
 ```powershell
-kubectl get externalsecret -A               # 3 x SecretSynced
+kubectl get externalsecret -A               # 3 x SecretSynced (4 after step 6)
 kubectl get pods -n shop                    # cart 2, order 2, order-worker 1, all Running
 kubectl get ingress -n shop                 # ADDRESS = shop-lab-....elb.amazonaws.com
 kubectl logs -n external-dns deploy/external-dns | Select-String shop   # CNAME created
 curl.exe -s https://shop.omverma.trade/api/cart/u1
 ```
+
+### 6. Monitoring: Grafana Cloud (logs, metrics, dashboards, Slack alerts)
+
+Everything is stored and drawn in the existing Grafana Cloud stack **orangeelephant1089.grafana.net**.
+The cluster only runs **Alloy**, one small pod per node:
+
+```
+ every node: Alloy pod                                              Grafana Cloud
+   all container log files (/var/log/pods)  ───────────────────────→  Loki        ─┐
+   cart + order  GET :8000/metrics  (every 30 s)  ─┐                                ├─→ 2 dashboards
+   kubelet: node + pod CPU/memory   (every 60 s)  ─┴──────────────→  Prometheus  ─┘    3 alerts ─→ Slack
+```
+
+The whole setup is 5 files:
+
+| File | What |
+|---|---|
+| [`monitoring/alloy-values.yaml`](monitoring/alloy-values.yaml) | Alloy: what to collect and where to send it, plus the ExternalSecret that brings the Grafana Cloud login from Secrets Manager |
+| [`monitoring/dashboard-app.json`](monitoring/dashboard-app.json) | Application dashboard |
+| [`monitoring/dashboard-infra.json`](monitoring/dashboard-infra.json) | Infrastructure dashboard |
+| [`monitoring/alerts.json`](monitoring/alerts.json) | 3 alert rules |
+| [`scripts/push-grafana.ps1`](scripts/push-grafana.ps1) | Uploads the dashboards and alerts to Grafana Cloud |
+
+The numbers come from the apps themselves: `services/common/shop_common.py` adds the `/metrics` page (not
+reachable through the ALB), `services/order/app.py` counts orders, payments and revenue,
+`services/cart/app.py` counts active users.
+
+Install (after step 5; run `terraform apply` once more first if the secret `shop/grafana-cloud` doesn't exist yet):
+
+```powershell
+.\scripts\set-secrets.ps1 -Only grafana       # Grafana Cloud push URLs, user ids, token (metrics:write + logs:write)
+helm repo add grafana https://grafana.github.io/helm-charts
+helm upgrade --install alloy grafana/alloy --version 1.16.1 -n monitoring --create-namespace -f monitoring/alloy-values.yaml
+$env:GRAFANA_SA_TOKEN = "glsa_..."            # Grafana service account token (role Admin), NOT the Alloy token
+.\scripts\push-grafana.ps1                    # folder "Shop lab": both dashboards + the alert rules
+```
+
+**Application dashboard**: orders today, payments succeeded today (**green**), payments failed today
+(**red**), success rate, revenue today, active users (last 15 min); payments over time (green/red bars),
+orders over time, requests per second, 5xx %; logs: payment events, errors, all shop logs with a search box.
+
+**Infrastructure dashboard**: CPU and memory of each node and each pod, memory as % of each container's
+limit; logs: errors from every pod, all logs with a search box.
+
+| Metric | Where it's counted | Meaning |
+|---|---|---|
+| `shop_orders_total` | order | +1 per order created |
+| `shop_payments_total{result="success"\|"failed"}` | order | +1 per payment attempt; failed = declined card, bad signature, wrong order, gateway error |
+| `shop_revenue_rupees_total` | order | + the amount of every successful payment |
+| `shop_active_users` | cart (Redis sorted set `shop:active_users`) | users who used their cart in the last 15 minutes |
+| `shop_http_requests_total{service,status}` | cart, order | +1 per HTTP answer (health checks not counted) |
+
+**Alerts** go to the existing Slack contact point `slack-pdf-alerts`:
+
+| Alert | Fires when |
+|---|---|
+| Payment failures | more than 2 failed payments in 10 minutes |
+| Shop 5xx error rate | a service answers more than 5 % of requests with 5xx for 5 minutes |
+| Container memory near its limit | a container uses more than 90 % of its memory limit for 5 minutes (at 100 % it is OOMKilled) |
+
+Try it: on an order's pay page press **Simulate a declined card** three times. The red panels go up within a
+minute and Slack gets `[FIRING:1] Payment failures` 1–3 minutes later.
 
 ## Demo
 
@@ -222,12 +285,15 @@ Work from the outside in: DNS → ALB → Service/pods → the AWS service the p
 | AccessDenied to S3/SQS/SNS | `aws eks list-pod-identity-associations --cluster-name shop-lab` | Deployment uses the wrong service account |
 | Payment verify 400 | `kubectl logs -n shop -l app=order \| Select-String verify` | Key secret doesn't match the key id |
 | No email | worker logs; `aws sqs get-queue-attributes` on the DLQ | Subscription not confirmed, messages in the DLQ |
+| Grafana panels say "No data" | `kubectl logs -n monitoring ds/alloy -c alloy \| Select-String 'level=error'`; `kubectl port-forward -n monitoring ds/alloy 12345` | Secret `grafana-cloud` not synced (`kubectl get externalsecret -n monitoring`), wrong push URL/user, token lacks metrics:write/logs:write; app panels: new image not deployed yet |
+| Alert fires but Slack is silent | Grafana → Alerting → Contact points → `slack-pdf-alerts` → Test | Webhook revoked; rule's contact point changed in the UI |
 
 ## Clean up
 
 Order matters: the ALB and DNS record belong to Kubernetes controllers, so remove the app first.
 
 ```powershell
+helm uninstall alloy -n monitoring           # Grafana Cloud keeps the data and dashboards
 helm uninstall shop -n shop
 kubectl get ingress -A                       # wait until empty (ALB deleted, DNS record removed)
 helm uninstall external-dns -n external-dns

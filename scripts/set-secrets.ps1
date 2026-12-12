@@ -5,6 +5,7 @@
     .\scripts\set-secrets.ps1 -Only razorpay
     .\scripts\set-secrets.ps1 -MockRazorpay   # no Razorpay account: store a generated signing secret
                                               # for the simulated gateway (helm value paymentMode: mock)
+    .\scripts\set-secrets.ps1 -Only grafana   # Grafana Cloud push URLs, user ids and token (monitoring)
 
   Why a script: the values are typed at a hidden prompt, so they never appear in PowerShell history,
   in this repo, or in Terraform state. They go to AWS through a temp file (not the command line,
@@ -13,12 +14,16 @@
   Where to get them:
     Razorpay   dashboard.razorpay.com -> switch to Test Mode -> Account & Settings -> API Keys -> Generate Test Key
     Cloudflare dash.cloudflare.com -> My Profile -> API Tokens -> Create Token -> "Edit zone DNS", zone omverma.trade
+    Grafana    grafana.com -> My Account -> your stack (orangeelephant1089):
+                 Prometheus -> Details: "Remote Write Endpoint" (prom_url) and "Username / Instance ID" (prom_user)
+                 Loki       -> Details: URL (loki_url, /loki/api/v1/push is added) and "User" (loki_user)
+               Access Policies -> Create: scopes metrics:write + logs:write -> Add token (token, starts glc_)
 #>
 
 # Options you can pass on the command line.
 param(
-    # -Only razorpay / -Only cloudflare sets just one secret; the default 'all' sets both.
-    [ValidateSet('all', 'razorpay', 'cloudflare')]
+    # -Only razorpay / cloudflare / grafana sets just one secret; the default 'all' sets every one.
+    [ValidateSet('all', 'razorpay', 'cloudflare', 'grafana')]
     [string]$Only = 'all',
     # -MockRazorpay: generate a signing secret instead of asking for Razorpay keys.
     [switch]$MockRazorpay,
@@ -67,8 +72,7 @@ if ($MockRazorpay) {
     $secret = -join ($bytes | ForEach-Object { $_.ToString('x2') })
     # Store it with a placeholder key id.
     Set-SecretValue 'shop/razorpay' @{ key_id = 'mock_simulated_gateway'; key_secret = $secret }
-    # Razorpay is done, so "all" now only means Cloudflare.
-    if ($Only -eq 'all') { $Only = 'cloudflare' }
+    # Razorpay is done: the block below skips itself with -MockRazorpay, so "all" goes on with Cloudflare and Grafana.
 }
 
 # Real Razorpay test keys.
@@ -88,6 +92,24 @@ if ($Only -in 'all', 'cloudflare') {
     Set-SecretValue 'shop/cloudflare' @{ api_token = $token }
 }
 
+# Grafana Cloud: where Alloy pushes metrics and logs (monitoring/alloy-values.yaml). URLs and user ids are not
+# secret, so they're typed visibly; only the token is hidden.
+if ($Only -in 'all', 'grafana') {
+    $promUrl = (Read-Host -Prompt 'Grafana Cloud Prometheus remote write URL (https://prometheus-prod-...grafana.net/api/prom/push)').Trim().TrimEnd('/')
+    if ($promUrl -notlike 'https://*') { throw 'The Prometheus URL must start with https://' }
+    # Accept the data source URL too: add the push path if it's missing.
+    if ($promUrl -notlike '*/api/prom/push') { $promUrl = ($promUrl -replace '/api/prom$', '') + '/api/prom/push' }
+    $promUser = (Read-Host -Prompt 'Grafana Cloud Prometheus username / instance id (a number)').Trim()
+    $lokiUrl = (Read-Host -Prompt 'Grafana Cloud Loki URL (https://logs-prod-...grafana.net)').Trim().TrimEnd('/')
+    if ($lokiUrl -notlike 'https://*') { throw 'The Loki URL must start with https://' }
+    if ($lokiUrl -notlike '*/loki/api/v1/push') { $lokiUrl += '/loki/api/v1/push' }
+    $lokiUser = (Read-Host -Prompt 'Grafana Cloud Loki user (a number)').Trim()
+    if ($promUser -notmatch '^\d+$' -or $lokiUser -notmatch '^\d+$') { throw 'The Prometheus and Loki users are numbers.' }
+    $gcToken = Read-Secret 'Grafana Cloud access policy token with metrics:write + logs:write (hidden)'
+    Set-SecretValue 'shop/grafana-cloud' @{ prom_url = $promUrl; prom_user = $promUser; loki_url = $lokiUrl; loki_user = $lokiUser; token = $gcToken }
+}
+
 # Remind how to make Kubernetes pick up the new value right away instead of within the hour.
 Write-Host "`nExternal Secrets picks up changes within its refresh interval. To sync now:"
 Write-Host '  kubectl annotate externalsecret -n shop razorpay force-sync=$(Get-Date -UFormat %s) --overwrite'
+Write-Host '  kubectl annotate externalsecret -n monitoring grafana-cloud force-sync=$(Get-Date -UFormat %s) --overwrite'

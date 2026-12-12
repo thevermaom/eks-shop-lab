@@ -3,14 +3,16 @@
 #
 #   shop/razorpay    {"key_id": "rzp_test_...", "key_secret": "..."}   → K8s Secret razorpay (ns shop)
 #   shop/cloudflare  {"api_token": "..."}                              → K8s Secret cloudflare-api-token (ns external-dns)
+#   shop/grafana-cloud {"prom_url","prom_user","loki_url","loki_user","token"} → K8s Secret grafana-cloud (ns monitoring)
 #   rds!db-...       made and rotated by RDS itself (data.tf)          → K8s Secret db-credentials (ns shop)
 #
-# External Secrets copies them into Kubernetes (helm/shop/templates/externalsecrets.yaml).
+# External Secrets copies them into Kubernetes (helm/shop/templates/externalsecrets.yaml,
+# monitoring/grafana-cloud-externalsecret.yaml). Its IAM role already reads shop/* (iam.tf).
 
-# Two secret "boxes" in AWS Secrets Manager: shop/razorpay and shop/cloudflare (no value inside yet).
+# Three secret "boxes" in AWS Secrets Manager: shop/razorpay, shop/cloudflare, shop/grafana-cloud (no value inside yet).
 resource "aws_secretsmanager_secret" "app" {
   # Make one per name in the set.
-  for_each = toset(["razorpay", "cloudflare"])
+  for_each = toset(["razorpay", "cloudflare", "grafana-cloud"])
   # Secret name, e.g. shop/razorpay.
   name = "shop/${each.key}"
   # Shown in the console.

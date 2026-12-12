@@ -15,6 +15,8 @@ Payment modes (env RAZORPAY_MODE):
   POST /order/<id>/document      upload a file (multipart "file") or generate a receipt → private S3, key in RDS
   GET  /order/<id>/document      look up the key in RDS → presigned S3 URL valid 5 minutes (?redirect=1 to follow)
   GET  /healthz  /readyz
+  GET  /metrics                  Prometheus numbers for Grafana (orders, payments, revenue, requests);
+                                 not reachable through the ALB
 
 AWS access (S3, SQS) comes from the pod's IAM role via EKS Pod Identity: boto3 finds the credentials
 itself, there are no keys in env vars or code.
@@ -41,14 +43,28 @@ import requests
 # Flask web framework pieces: abort = stop with an error code; redirect = send the browser elsewhere.
 from flask import Flask, abort, jsonify, redirect, render_template, request
 
+# Prometheus: Counter = a number that only goes up (Grafana works out "how many today" from it).
+from prometheus_client import Counter
+
 # Let Python import shop_common.py from this file's folder.
 sys.path.insert(0, os.path.dirname(__file__))
-from shop_common import ensure_schema, make_pool, setup_logging  # noqa: E402
+from shop_common import add_metrics, ensure_schema, make_pool, setup_logging  # noqa: E402
 
 # Logger that tags lines with the pod name.
 log = setup_logging("order")
 # The web application.
 app = Flask(__name__)
+
+# ---- Metrics for the Grafana "application" dashboard ----
+# +1 for every order created at checkout.
+ORDERS = Counter("shop_orders_total", "Orders created at checkout")
+# +1 for every payment attempt; result = "success" (order PAID) or "failed" (declined, bad signature...).
+PAYMENTS = Counter("shop_payments_total", "Payment attempts", ["result"])
+# + the order's amount in rupees for every successful payment.
+REVENUE = Counter("shop_revenue_rupees_total", "Rupees received in successful payments")
+# Create both payment lines at 0 now, so Grafana shows 0 instead of "No data".
+PAYMENTS.labels("success")
+PAYMENTS.labels("failed")
 
 # ---- Settings, all from environment variables set by the Helm chart ----
 # AWS region.
@@ -147,6 +163,8 @@ def create_order():
             "INSERT INTO orders (user_id, items, amount_paise) VALUES (%s, %s, %s) RETURNING id",
             (user, json.dumps(items), amount),
         ).fetchone()["id"]
+    # Count the new order for Grafana.
+    ORDERS.inc()
     log.info("order_id=%d status=PENDING user=%s amount_paise=%d", order_id, user, amount)
 
     # 2. Payment-gateway order: the amount is fixed server-side, the browser can't change it.
@@ -174,7 +192,9 @@ def create_order():
             # Razorpay failed: mark our order FAILED so it isn't left hanging.
             with pool.connection() as conn:
                 conn.execute("UPDATE orders SET status='FAILED', updated_at=now() WHERE id=%s", (order_id,))
-            log.error("order_id=%d razorpay create failed: %s", order_id, e)
+            # Count it as a failed payment for Grafana (red).
+            PAYMENTS.labels("failed").inc()
+            log.error("order_id=%d payment=failed reason=gateway_error razorpay create failed: %s", order_id, e)
             return jsonify(error="payment provider error", order_id=order_id), 502
 
     # 3. Save the gateway's order ID on our order.
@@ -207,6 +227,7 @@ def mock_pay(order_id):
 
     {"outcome": "success"} → a payment id + the correct signature.
     {"outcome": "tampered"} → a payment id + a WRONG signature, to show /verify refusing it.
+    {"outcome": "declined"} → the bank says no (like Razorpay's payment.failed): 402, no signature.
     """
     # Only exists in mock mode.
     if not RZP_MOCK:
@@ -215,10 +236,17 @@ def mock_pay(order_id):
     # Can only pay a PENDING order. 409 = "conflict".
     if o["status"] != "PENDING":
         return jsonify(error=f"order {order_id} is {o['status']}, not PENDING"), 409
-    # "success" or "tampered" (default success).
+    # "success", "tampered" or "declined" (default success).
     outcome = (request.get_json(silent=True) or {}).get("outcome", "success")
     # A random payment ID, like Razorpay's pay_XXXX.
     payment_id = f"pay_mock_{secrets.token_hex(7)}"
+    if outcome == "declined":
+        # The order stays PENDING, so the customer can try again (as with a real declined card).
+        # Count it as a failed payment for Grafana (red).
+        PAYMENTS.labels("failed").inc()
+        log.warning("order_id=%d payment=failed reason=declined payment_id=%s (SIMULATED)", order_id, payment_id)
+        # 402 = "payment required".
+        return jsonify(error="card declined by the bank (simulated)", razorpay_payment_id=payment_id), 402
     # The correct signature for this order + payment.
     signature = sign(o["razorpay_order_id"], payment_id)
     if outcome == "tampered":
@@ -244,14 +272,18 @@ def verify(order_id):
         return jsonify(as_json(o))
     # The payment must be for THIS order's gateway order.
     if rzp_order != o["razorpay_order_id"]:
-        log.warning("order_id=%d verify rejected: razorpay_order_id mismatch", order_id)
+        # Count it as a failed payment for Grafana (red).
+        PAYMENTS.labels("failed").inc()
+        log.warning("order_id=%d payment=failed reason=wrong_order: razorpay_order_id mismatch", order_id)
         return jsonify(error="razorpay_order_id does not belong to this order"), 400
 
     # Razorpay signs "<razorpay_order_id>|<razorpay_payment_id>" with HMAC-SHA256 and our key secret.
     # Same check for real Razorpay and for the simulated gateway.
     # compare_digest compares in constant time, so an attacker can't guess the signature byte by byte.
     if not payment_id or not hmac.compare_digest(sign(rzp_order, payment_id), signature):
-        log.warning("order_id=%d signature=invalid payment_id=%s", order_id, payment_id)
+        # Count it as a failed payment for Grafana (red).
+        PAYMENTS.labels("failed").inc()
+        log.warning("order_id=%d payment=failed reason=invalid_signature signature=invalid payment_id=%s", order_id, payment_id)
         return jsonify(error="invalid payment signature"), 400
 
     # Signature is valid: mark the order PAID. "AND status='PENDING'" makes sure only one request wins.
@@ -264,7 +296,13 @@ def verify(order_id):
     # Another request marked it PAID a moment ago: don't send a second event.
     if not updated:
         return jsonify(as_json(get_order(order_id)))
-    log.info("order_id=%d signature=valid status=PAID payment_id=%s", order_id, payment_id)
+    # Counted once per order: only the request that flipped PENDING → PAID gets here.
+    # Count it as a successful payment for Grafana (green).
+    PAYMENTS.labels("success").inc()
+    # Add the amount in rupees (paise / 100).
+    REVENUE.inc(o["amount_paise"] / 100)
+    log.info("order_id=%d payment=success signature=valid status=PAID payment_id=%s amount_paise=%d",
+             order_id, payment_id, o["amount_paise"])
 
     # Build the event the worker will turn into an email.
     event = {"type": "order.paid", "order_id": order_id, "user_id": o["user_id"],
@@ -349,6 +387,10 @@ def get_document(order_id):
         return redirect(url)
     # Otherwise return the link as JSON.
     return jsonify(order_id=order_id, document_key=o["document_key"], url=url, expires_in=PRESIGN_SECONDS)
+
+
+# Count every request and add the GET /metrics page (shop_common.py).
+add_metrics(app, "order")
 
 
 # Liveness probe: is the process alive?

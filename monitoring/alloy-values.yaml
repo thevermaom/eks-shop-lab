@@ -1,0 +1,234 @@
+# ONE file for all monitoring inside the cluster: settings for the Grafana Alloy Helm chart.
+#
+# Alloy is a small agent. One copy runs on every node and does two jobs:
+#   1. LOGS:    reads every container's log file on its node      → sends to Grafana Cloud Loki
+#   2. METRICS: reads numbers from the cart/order /metrics pages
+#               and CPU/memory of the node and its pods (kubelet)  → sends to Grafana Cloud Prometheus
+# Grafana Cloud (orangeelephant1089.grafana.net) stores both and draws the dashboards.
+#
+# Install / update (from the repo folder):
+#   helm repo add grafana https://grafana.github.io/helm-charts
+#   helm upgrade --install alloy grafana/alloy --version 1.16.1 -n monitoring --create-namespace -f monitoring/alloy-values.yaml
+# Remove:
+#   helm uninstall alloy -n monitoring
+
+# Run Alloy as a DaemonSet = exactly one pod on every node.
+controller:
+  type: daemonset
+
+alloy:
+  # Give Alloy read-only access to the node's /var/log folder (container logs are in /var/log/pods/).
+  mounts:
+    varlog: true
+  # CPU and memory for each Alloy pod.
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 384Mi }
+  # Load every key of the Secret "grafana-cloud" as an environment variable (GC_PROM_URL, GC_TOKEN, ...).
+  # The config below reads them with sys.env("...").
+  envFrom:
+    - secretRef: { name: grafana-cloud }
+
+  # ---------------------------------------------------------------------------------------------
+  # Alloy's own config (Alloy language: blocks connected with forward_to = [...]).
+  # ---------------------------------------------------------------------------------------------
+  configMap:
+    content: |-
+      // ===== Find the pods on THIS node =====
+      // HOSTNAME = this node's name (the chart sets it). So each Alloy only handles its own node.
+      discovery.kubernetes "pods" {
+        role = "pod"
+        selectors {
+          role  = "pod"
+          field = "spec.nodeName=" + sys.env("HOSTNAME")
+        }
+      }
+
+      // ===== LOGS =====
+      // Give each pod's logs some labels (used to filter in Grafana) and the path of its log file.
+      discovery.relabel "logs" {
+        targets = discovery.kubernetes.pods.targets
+        // label namespace = the pod's namespace (shop, kube-system, monitoring...)
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        // label pod = the pod's name
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        // label container = the container's name
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        // label app = the pod's "app" label (cart, order, order-worker); other pods: empty
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app"]
+          target_label  = "app"
+        }
+        // where the log file is: /var/log/pods/<namespace>_<pod>_<uid>/<container>/0.log
+        rule {
+          source_labels = ["__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          target_label  = "__path__"
+          replacement   = "/var/log/pods/*$1/*.log"
+        }
+      }
+
+      // Find the actual log files on disk.
+      local.file_match "logs" {
+        path_targets = discovery.relabel.logs.output
+      }
+
+      // Read new lines from those files as they are written.
+      loki.source.file "logs" {
+        targets    = local.file_match.logs.targets
+        forward_to = [loki.process.logs.receiver]
+      }
+
+      // Clean the lines up before sending.
+      loki.process "logs" {
+        // Each line on disk looks like "<time> stdout F <message>": keep <message>, use <time>.
+        stage.cri {}
+        // Don't store successful health checks (every few seconds, from Kubernetes and the ALB).
+        stage.drop {
+          expression = "\"GET /(healthz|readyz|metrics)[^\"]*\" 200 "
+        }
+        forward_to = [loki.write.cloud.receiver]
+      }
+
+      // Send the log lines to Grafana Cloud Loki.
+      loki.write "cloud" {
+        endpoint {
+          url = sys.env("GC_LOKI_URL")
+          basic_auth {
+            username = sys.env("GC_LOKI_USER")
+            password = sys.env("GC_TOKEN")
+          }
+        }
+        // Add cluster="shop-lab" to every log line.
+        external_labels = { cluster = "shop-lab" }
+      }
+
+      // ===== METRICS 1: the cart and order apps =====
+      // Keep only pods that ask to be scraped (annotation prometheus.io/scrape: "true" in the shop chart).
+      discovery.relabel "apps" {
+        targets = discovery.kubernetes.pods.targets
+        // keep pods in namespace shop only (some add-on pods have the same annotation)
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          regex         = "shop"
+          action        = "keep"
+        }
+        // keep pods with prometheus.io/scrape = "true"
+        rule {
+          source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+          regex         = "true"
+          action        = "keep"
+        }
+        // keep only the port named in prometheus.io/port (8000)
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_port_number"]
+          target_label  = "__meta_kubernetes_pod_annotation_prometheus_io_port"
+          action        = "keepequal"
+        }
+        // label pod = the pod's name
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+      }
+
+      // Every 30 seconds: GET http://<pod IP>:8000/metrics
+      prometheus.scrape "apps" {
+        targets         = discovery.relabel.apps.output
+        scrape_interval = "30s"
+        forward_to      = [prometheus.remote_write.cloud.receiver]
+      }
+
+      // ===== METRICS 2: CPU and memory of this node and its pods =====
+      // The kubelet (Kubernetes' agent on every node) measures them; its page is https://<node IP>:10250/metrics/cadvisor
+      discovery.kubernetes "node" {
+        role = "node"
+        selectors {
+          role  = "node"
+          field = "metadata.name=" + sys.env("HOSTNAME")
+        }
+      }
+
+      // Every 60 seconds, logged in with Alloy's own Kubernetes token.
+      prometheus.scrape "kubelet" {
+        targets           = discovery.kubernetes.node.targets
+        metrics_path      = "/metrics/cadvisor"
+        scheme            = "https"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        // the kubelet's certificate is self-signed, so don't check it
+        tls_config {
+          insecure_skip_verify = true
+        }
+        scrape_interval = "60s"
+        forward_to      = [prometheus.relabel.kubelet.receiver]
+      }
+
+      // The kubelet reports hundreds of numbers; keep only the 5 the dashboard uses.
+      prometheus.relabel "kubelet" {
+        // node label = the node's name
+        rule {
+          source_labels = ["instance"]
+          target_label  = "node"
+        }
+        // keep: CPU used, memory used, memory limit, and the node's CPU cores and total memory
+        rule {
+          source_labels = ["__name__"]
+          regex         = "container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_spec_memory_limit_bytes|machine_cpu_cores|machine_memory_bytes"
+          action        = "keep"
+        }
+        // drop the "pause" container (container="POD") and in-between groups (container="" but id is not "/").
+        // What stays: one line per real container, plus id="/" = the whole node.
+        rule {
+          source_labels = ["__name__", "container", "id"]
+          separator     = ";"
+          regex         = "container_[^;]+;(POD;.*|;/.+)"
+          action        = "drop"
+        }
+        forward_to = [prometheus.remote_write.cloud.receiver]
+      }
+
+      // Send all metrics to Grafana Cloud Prometheus.
+      prometheus.remote_write "cloud" {
+        endpoint {
+          url = sys.env("GC_PROM_URL")
+          basic_auth {
+            username = sys.env("GC_PROM_USER")
+            password = sys.env("GC_TOKEN")
+          }
+        }
+        // Add cluster="shop-lab" to every number.
+        external_labels = { cluster = "shop-lab" }
+      }
+
+# Extra Kubernetes object installed with the chart: copies the Grafana Cloud login from
+# AWS Secrets Manager (shop/grafana-cloud, set with .\scripts\set-secrets.ps1 -Only grafana)
+# into the Secret "grafana-cloud" that envFrom above reads.
+extraObjects:
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: grafana-cloud
+      namespace: monitoring
+    spec:
+      # check Secrets Manager for changes every hour
+      refreshInterval: 1h
+      # the store the shop chart created (reads AWS Secrets Manager)
+      secretStoreRef: { kind: ClusterSecretStore, name: aws-secrets-manager }
+      # the Kubernetes Secret to create
+      target: { name: grafana-cloud }
+      # Secret key  ← field of shop/grafana-cloud
+      data:
+        - { secretKey: GC_PROM_URL, remoteRef: { key: shop/grafana-cloud, property: prom_url } }
+        - { secretKey: GC_PROM_USER, remoteRef: { key: shop/grafana-cloud, property: prom_user } }
+        - { secretKey: GC_LOKI_URL, remoteRef: { key: shop/grafana-cloud, property: loki_url } }
+        - { secretKey: GC_LOKI_USER, remoteRef: { key: shop/grafana-cloud, property: loki_user } }
+        - { secretKey: GC_TOKEN, remoteRef: { key: shop/grafana-cloud, property: token } }

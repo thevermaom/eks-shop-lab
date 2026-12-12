@@ -30,5 +30,6 @@ USER 10001
 
 # The API listens on port 8000.
 EXPOSE 8000
-# Default start command: the API under gunicorn, 2 processes × 4 threads.
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "--access-logfile", "-", "app:app"]
+# Default start command: the API under gunicorn, 1 process × 8 threads.
+# One process (not two) so the Prometheus counters for /metrics live in one place.
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "8", "--access-logfile", "-", "app:app"]

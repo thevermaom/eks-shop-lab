@@ -118,10 +118,12 @@
     <div id="paybox" class="{{ '' if o.status == 'PENDING' and not offline else 'hidden' }}">
       {% if mock %}
         <button class="pay" id="pay" type="button">Pay ₹{{ "%.2f"|format(o.amount_paise / 100) }}</button>
-        <div class="row2"><button class="ghost" id="tamper" type="button">Try a tampered payment</button></div>
+        <div class="row2"><button class="ghost" id="tamper" type="button">Try a tampered payment</button>
+          <button class="ghost" id="decline" type="button">Simulate a declined card</button></div>
         <p class="note"><b>Simulated gateway.</b> Razorpay wouldn't issue test keys without business KYC, so a simulator signs the
         payment the way Razorpay does (HMAC-SHA256). The server checks that signature before marking the order PAID.
-        "Tampered" sends a wrong signature to show it being refused.</p>
+        "Tampered" sends a wrong signature to show it being refused; "declined" plays a bank saying no.
+        Both count as failed payments on the Grafana dashboard.</p>
       {% else %}
         <button class="pay" id="pay" type="button">Pay with Razorpay (Test Mode)</button>
         <p class="note">Test Mode: no real money moves. Use UPI ID <b>success@razorpay</b> or a Razorpay test card.</p>
@@ -238,7 +240,7 @@
   window.verifyPayment = verify;  // used by the real Razorpay Checkout handler below
 
   {% if o.status == 'PENDING' and mock %}
-  // Simulated gateway (only included in mock mode). outcome: 'success' or 'tampered'.
+  // Simulated gateway (only included in mock mode). outcome: 'success', 'tampered' or 'declined'.
   async function mockPay(outcome) {
     busy(true);
     step('s-pay', 'now', 'Contacting the payment gateway…');
@@ -246,7 +248,13 @@
       // 1. Ask the simulated gateway for a signed payment (what Razorpay Checkout would hand back).
       const g = await post('/mock-pay', {outcome});
       const resp = await g.json();
-      if (!g.ok) { toast(resp.error || 'Gateway refused', 'err'); return; }
+      // Declined (or refused): step 2 turns red, then resets so the customer can try again.
+      if (!g.ok) {
+        step('s-pay', 'fail', 'Failed: ' + (resp.error || 'gateway refused'));
+        toast('Payment failed: ' + (resp.error || 'gateway refused'), 'err');
+        setTimeout(() => step('s-pay', 'now', 'Waiting for payment'), 3500);
+        return;
+      }
       step('s-pay', 'now', 'Checking the signature on the server…');
       // Half-second pause so you can read the step text.
       await new Promise(r => setTimeout(r, 500));
@@ -255,9 +263,10 @@
     } catch (e) { toast('Network error', 'err'); }
     finally { busy(false); }
   }
-  // The two buttons.
+  // The three buttons.
   $('pay').onclick = () => mockPay('success');
   $('tamper').onclick = () => mockPay('tampered');
+  $('decline').onclick = () => mockPay('declined');
   {% endif %}
 
   // ---- document ----

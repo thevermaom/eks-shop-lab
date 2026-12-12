@@ -9,6 +9,8 @@
   DELETE /api/cart/<user>               empty the cart
   POST   /api/cart/<user>/checkout      call Order Service by its in-cluster DNS name, then empty the cart
   GET    /healthz  /readyz              liveness / readiness (readiness checks RDS + Redis)
+  GET    /metrics                       Prometheus numbers for Grafana (active users, requests);
+                                        not reachable through the ALB
 
 Caching pattern: cache-aside with write-through on change. RDS is the source of truth; Redis holds a
 copy for CART_TTL seconds. Lose Redis, lose nothing.
@@ -19,9 +21,13 @@ import json
 import os
 # Lets us change where Python looks for modules.
 import sys
+# Current time as seconds since 1970 (the "last seen" score of an active user).
+import time
 
 # Redis client library.
 import redis
+# Prometheus: Gauge = a number that can go up and down (the active-user count).
+from prometheus_client import Gauge
 # HTTP client, used to call the Order Service.
 import requests
 # Flask: the small web framework. jsonify = build a JSON response; render_template = fill in an HTML file;
@@ -30,7 +36,7 @@ from flask import Flask, jsonify, render_template, request
 
 # Look for modules in this file's folder too, so shop_common.py (copied next to app.py) can be imported.
 sys.path.insert(0, os.path.dirname(__file__))
-from shop_common import ensure_schema, make_pool, setup_logging  # noqa: E402
+from shop_common import add_metrics, ensure_schema, make_pool, setup_logging  # noqa: E402
 
 # Logger that prints lines tagged with the pod name.
 log = setup_logging("cart")
@@ -248,6 +254,48 @@ def checkout(user):
     log.info("checkout done user=%s order_id=%s", user, order["order_id"])
     # Hand the order (with its pay_url) back to the browser, which then opens the payment page.
     return jsonify(order), 201
+
+
+# ---------------- Active users (for Grafana) ----------------
+# Redis keeps a "sorted set": user id → the time we last saw them. It lives in Redis (not in the pod),
+# so both cart pods share it.
+ACTIVE_KEY = "shop:active_users"
+# A user counts as active if we saw them in the last 15 minutes.
+ACTIVE_SECONDS = 15 * 60
+
+
+# Runs before every request. For /api/cart/<user>/... it notes "this user is active now".
+@app.before_request
+def mark_active():
+    # The <user> part of the URL, if this route has one (the plain web page /api/cart has none).
+    user = (request.view_args or {}).get("user")
+    if user:
+        try:
+            # ZADD: store the user with "now" as their time (or move their time forward).
+            cache.zadd(ACTIVE_KEY, {user: time.time()})
+        except redis.RedisError:
+            # Redis down: the cart still works, only this visit isn't counted.
+            pass
+
+
+def count_active_users() -> float:
+    """How many users were seen in the last 15 minutes. Called each time Alloy reads /metrics."""
+    try:
+        # Delete users older than 15 minutes, so the set stays small...
+        cache.zremrangebyscore(ACTIVE_KEY, 0, time.time() - ACTIVE_SECONDS)
+        # ...then the number left is the number of active users.
+        return cache.zcard(ACTIVE_KEY)
+    except redis.RedisError:
+        # Redis down: "not a number" → Grafana shows a gap instead of a wrong 0.
+        return float("nan")
+
+
+# A Gauge is a number that can go up and down. set_function: work it out at the moment /metrics is read.
+ACTIVE_USERS = Gauge("shop_active_users", "Users who used their cart in the last 15 minutes")
+ACTIVE_USERS.set_function(count_active_users)
+
+# Count every request and add the GET /metrics page (shop_common.py).
+add_metrics(app, "cart")
 
 
 # Liveness probe: Kubernetes restarts the pod if this stops answering.

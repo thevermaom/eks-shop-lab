@@ -9,3 +9,5 @@ psycopg[binary,pool]~=3.2
 boto3~=1.35
 # requests: HTTP client, used to call the real Razorpay API.
 requests~=2.32
+# prometheus-client: counters for Grafana, served at /metrics (shop_metrics.py).
+prometheus-client~=0.21

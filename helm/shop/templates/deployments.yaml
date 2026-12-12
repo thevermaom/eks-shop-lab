@@ -39,6 +39,14 @@ spec:
     metadata:
       # Pods get the app=<name> label (the selector above and the Service match on it).
       labels: { app: {{ $name }} }
+      {{- if $app.http }}
+      # Alloy (monitoring/alloy-values.yaml) reads http://<pod IP>:8000/metrics every 30 s and sends the
+      # numbers to Grafana Cloud Prometheus. The worker serves no HTTP, so it has no /metrics.
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+      {{- end }}
     spec:
       # Run the pod as this service account (so it gets that IAM role through Pod Identity).
       serviceAccountName: {{ $app.serviceAccount }}
