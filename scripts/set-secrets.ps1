@@ -6,6 +6,7 @@
     .\scripts\set-secrets.ps1 -MockRazorpay   # no Razorpay account: store a generated signing secret
                                               # for the simulated gateway (helm value paymentMode: mock)
     .\scripts\set-secrets.ps1 -Only grafana   # Grafana Cloud push URLs, user ids and token (monitoring)
+    .\scripts\set-secrets.ps1 -Only slack     # Slack webhook for the payment messages in #shop-cart
 
   Why a script: the values are typed at a hidden prompt, so they never appear in PowerShell history,
   in this repo, or in Terraform state. They go to AWS through a temp file (not the command line,
@@ -23,7 +24,7 @@
 # Options you can pass on the command line.
 param(
     # -Only razorpay / cloudflare / grafana sets just one secret; the default 'all' sets every one.
-    [ValidateSet('all', 'razorpay', 'cloudflare', 'grafana')]
+    [ValidateSet('all', 'razorpay', 'cloudflare', 'grafana', 'slack')]
     [string]$Only = 'all',
     # -MockRazorpay: generate a signing secret instead of asking for Razorpay keys.
     [switch]$MockRazorpay,
@@ -107,6 +108,14 @@ if ($Only -in 'all', 'grafana') {
     if ($promUser -notmatch '^\d+$' -or $lokiUser -notmatch '^\d+$') { throw 'The Prometheus and Loki users are numbers.' }
     $gcToken = Read-Secret 'Grafana Cloud access policy token with metrics:write + logs:write (hidden)'
     Set-SecretValue 'shop/grafana-cloud' @{ prom_url = $promUrl; prom_user = $promUser; loki_url = $lokiUrl; loki_user = $lokiUser; token = $gcToken }
+}
+
+# Slack webhook of channel #shop-cart: the order service posts "Payment received / failed" there.
+# It's a secret (anyone with it can post to the channel), so it's typed hidden.
+if ($Only -in 'all', 'slack') {
+    $hook = (Read-Secret 'Slack webhook URL for #shop-cart, https://hooks.slack.com/services/... (hidden)').Trim()
+    if ($hook -notlike 'https://hooks.slack.com/*') { throw 'A Slack webhook URL starts with https://hooks.slack.com/' }
+    Set-SecretValue 'shop/slack' @{ webhook_url = $hook }
 }
 
 # Remind how to make Kubernetes pick up the new value right away instead of within the hour.

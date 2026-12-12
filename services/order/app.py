@@ -33,6 +33,8 @@ import os
 import secrets
 # Change where Python looks for modules.
 import sys
+# Run the Slack message in the background (the customer doesn't wait for it).
+import threading
 # Current time in UTC, for timestamps.
 from datetime import datetime, timezone
 
@@ -104,6 +106,52 @@ if RZP_MOCK:
 # Without the secret we can't check signatures, so refuse to start (better than accepting fake payments).
 if not RZP_OFFLINE and not RZP_KEY_SECRET:
     raise SystemExit("RAZORPAY_KEY_SECRET is required: payment signatures can't be checked without it")
+
+
+# ---------------- Slack message for every payment ----------------
+# Slack "incoming webhook" address of channel #shop-cart (Secret "slack", from Secrets Manager shop/slack).
+# Empty = no Slack messages (e.g. locally).
+SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "")
+
+# Why a payment failed, in plain words for people who aren't technical.
+FAIL_REASONS = {
+    "declined": "the customer's bank declined the card. The order is still open, so the customer can try again.",
+    "invalid_signature": "the payment could not be verified (it may have been changed on the way), so it was refused. No money was taken.",
+    "wrong_order": "the payment belonged to a different order, so it was refused. No money was taken.",
+    "gateway_error": "the payment service could not be reached, so the order was cancelled. No money was taken.",
+}
+
+
+def tell_slack(paid: bool, order_id: int, amount_paise: int, user: str, reason: str = "") -> None:
+    """Post "✅ Payment received" or "❌ Payment failed" to Slack. Never slows down or breaks the payment."""
+    # Slack is optional: do nothing if no webhook is configured.
+    if not SLACK_WEBHOOK_URL:
+        return
+    # The amount in rupees, e.g. ₹1,098.00
+    rupees = f"₹{amount_paise / 100:,.2f}"
+    if paid:
+        # Green bar, good news.
+        title, color, detail = "✅ Payment received", "#2eb67d", "The customer paid and the order is confirmed."
+    else:
+        # Red bar, with the reason in plain words.
+        title, color, detail = "❌ Payment failed", "#e01e5a", "Why: " + FAIL_REASONS.get(reason, reason)
+    # The message: title, order details, explanation.
+    text = f"*{title}*\nOrder #{order_id}  ·  {rupees}  ·  customer {user}\n{detail}"
+    # Be honest that these are test payments while the simulated gateway is used.
+    if RZP_MOCK or RZP_OFFLINE:
+        text += "\n_Test payment: no real money moved._"
+    # Slack "attachment" = the message with a coloured bar on the left. fallback = the phone notification text.
+    body = {"attachments": [{"color": color, "fallback": title, "text": text, "mrkdwn_in": ["text"]}]}
+    # Send it in the background, so the customer doesn't wait for Slack.
+    threading.Thread(target=_post_to_slack, args=(body,), daemon=True).start()
+
+
+def _post_to_slack(body: dict) -> None:
+    """Send one message to the Slack webhook. If Slack is down, only log a warning."""
+    try:
+        requests.post(SLACK_WEBHOOK_URL, json=body, timeout=5).raise_for_status()
+    except requests.RequestException as e:
+        log.warning("slack message failed: %s", e)
 
 
 def sign(rzp_order_id: str, payment_id: str) -> str:
@@ -195,6 +243,8 @@ def create_order():
             # Count it as a failed payment for Grafana (red).
             PAYMENTS.labels("failed").inc()
             log.error("order_id=%d payment=failed reason=gateway_error razorpay create failed: %s", order_id, e)
+            # Tell Slack (red).
+            tell_slack(False, order_id, amount, user, "gateway_error")
             return jsonify(error="payment provider error", order_id=order_id), 502
 
     # 3. Save the gateway's order ID on our order.
@@ -245,6 +295,8 @@ def mock_pay(order_id):
         # Count it as a failed payment for Grafana (red).
         PAYMENTS.labels("failed").inc()
         log.warning("order_id=%d payment=failed reason=declined payment_id=%s (SIMULATED)", order_id, payment_id)
+        # Tell Slack (red).
+        tell_slack(False, order_id, o["amount_paise"], o["user_id"], "declined")
         # 402 = "payment required".
         return jsonify(error="card declined by the bank (simulated)", razorpay_payment_id=payment_id), 402
     # The correct signature for this order + payment.
@@ -275,6 +327,8 @@ def verify(order_id):
         # Count it as a failed payment for Grafana (red).
         PAYMENTS.labels("failed").inc()
         log.warning("order_id=%d payment=failed reason=wrong_order: razorpay_order_id mismatch", order_id)
+        # Tell Slack (red).
+        tell_slack(False, order_id, o["amount_paise"], o["user_id"], "wrong_order")
         return jsonify(error="razorpay_order_id does not belong to this order"), 400
 
     # Razorpay signs "<razorpay_order_id>|<razorpay_payment_id>" with HMAC-SHA256 and our key secret.
@@ -284,6 +338,8 @@ def verify(order_id):
         # Count it as a failed payment for Grafana (red).
         PAYMENTS.labels("failed").inc()
         log.warning("order_id=%d payment=failed reason=invalid_signature signature=invalid payment_id=%s", order_id, payment_id)
+        # Tell Slack (red).
+        tell_slack(False, order_id, o["amount_paise"], o["user_id"], "invalid_signature")
         return jsonify(error="invalid payment signature"), 400
 
     # Signature is valid: mark the order PAID. "AND status='PENDING'" makes sure only one request wins.
@@ -301,6 +357,8 @@ def verify(order_id):
     PAYMENTS.labels("success").inc()
     # Add the amount in rupees (paise / 100).
     REVENUE.inc(o["amount_paise"] / 100)
+    # Tell Slack (green).
+    tell_slack(True, order_id, o["amount_paise"], o["user_id"])
     log.info("order_id=%d payment=success signature=valid status=PAID payment_id=%s amount_paise=%d",
              order_id, payment_id, o["amount_paise"])
 

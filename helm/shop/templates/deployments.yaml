@@ -78,8 +78,9 @@ spec:
           # Load environment variables from the ConfigMap and from each listed Secret.
           envFrom:
             - configMapRef: { name: shop-config }
+            # ("slack" is optional: without it the pod still starts, just without Slack messages.)
             {{- range $app.secrets }}
-            - secretRef: { name: {{ . }} }
+            - secretRef: { name: {{ . }}{{ if eq . "slack" }}, optional: true{{ end }} }
             {{- end }}
           # Only for apps that serve HTTP (cart and order, not the worker):
           {{- if $app.http }}

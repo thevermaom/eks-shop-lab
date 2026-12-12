@@ -192,15 +192,16 @@ The cluster only runs **Alloy**, one small pod per node:
    kubelet: node + pod CPU/memory   (every 60 s)  ─┴──────────────→  Prometheus  ─┘    3 alerts ─→ Slack
 ```
 
-The whole setup is 5 files:
+The whole setup is 6 files:
 
 | File | What |
 |---|---|
 | [`monitoring/alloy-values.yaml`](monitoring/alloy-values.yaml) | Alloy: what to collect and where to send it, plus the ExternalSecret that brings the Grafana Cloud login from Secrets Manager |
 | [`monitoring/dashboard-app.json`](monitoring/dashboard-app.json) | Application dashboard |
 | [`monitoring/dashboard-infra.json`](monitoring/dashboard-infra.json) | Infrastructure dashboard |
-| [`monitoring/alerts.json`](monitoring/alerts.json) | 3 alert rules |
-| [`scripts/push-grafana.ps1`](scripts/push-grafana.ps1) | Uploads the dashboards and alerts to Grafana Cloud |
+| [`monitoring/alerts.json`](monitoring/alerts.json) | 3 alert rules (in plain words) |
+| [`monitoring/slack-message.tmpl`](monitoring/slack-message.tmpl) | How alerts look in Slack: What happened / What to do |
+| [`scripts/push-grafana.ps1`](scripts/push-grafana.ps1) | Uploads the dashboards, alerts and Slack template to Grafana Cloud |
 
 The numbers come from the apps themselves: `services/common/shop_common.py` adds the `/metrics` page (not
 reachable through the ALB), `services/order/app.py` counts orders, payments and revenue,
@@ -231,16 +232,30 @@ limit; logs: errors from every pod, all logs with a search box.
 | `shop_active_users` | cart (Redis sorted set `shop:active_users`) | users who used their cart in the last 15 minutes |
 | `shop_http_requests_total{service,status}` | cart, order | +1 per HTTP answer (health checks not counted) |
 
-**Alerts** go to the Slack contact point `shop-cart` (Slack channel `#shop-cart`):
+**Slack channel `#shop-cart`** gets two kinds of messages, written for people who aren't technical:
+
+1. **One message per payment**, sent by the order service the moment it happens (`tell_slack` in
+   `services/order/app.py`, webhook from Secrets Manager `shop/slack`):
+   - ✅ **Payment received** (green): order number, amount, customer.
+   - ❌ **Payment failed** (red): order number, amount, customer, and why in plain words (card declined,
+     payment could not be verified, payment service unreachable).
+2. **Grafana alerts** when something is wrong for a while (contact point `shop-cart`, words from
+   `monitoring/alerts.json`, layout from `monitoring/slack-message.tmpl`):
+   `🔴 Problem: ...` with *What happened* / *What to do* and a link to the chart, then
+   `✅ Back to normal: ...` when it stops.
 
 | Alert | Fires when |
 |---|---|
-| Payment failures | more than 2 failed payments in 10 minutes |
-| Shop 5xx error rate | a service answers more than 5 % of requests with 5xx for 5 minutes |
-| Container memory near its limit | a container uses more than 90 % of its memory limit for 5 minutes (at 100 % it is OOMKilled) |
+| Many payments are failing | more than 2 failed payments in 10 minutes |
+| Customers are seeing errors | more than 5 % of visits to cart or order end in a server error (5xx) for 5 minutes |
+| Part of the shop is running out of memory | a container uses more than 90 % of its memory limit for 5 minutes |
 
-Try it: on an order's pay page press **Simulate a declined card** three times. The red panels go up within a
-minute and Slack gets `[FIRING:1] Payment failures` 1–3 minutes later.
+Set up once: `.\scripts\set-secrets.ps1 -Only slack` (the channel's webhook URL), and in Grafana:
+Alerting → Contact points → `shop-cart` → Edit → Optional Slack settings → Title
+`{{ template "shop.title" . }}`, Text Body `{{ template "shop.text" . }}`.
+
+Try it: on an order's pay page press **Pay**: Slack shows ✅ Payment received. Press **Simulate a declined
+card** three times: three ❌ messages, then `🔴 Problem: Many payments are failing` 1–3 minutes later.
 
 ## Demo
 

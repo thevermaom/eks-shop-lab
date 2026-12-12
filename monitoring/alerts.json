@@ -5,7 +5,7 @@
   "rules": [
     {
       "uid": "shop-payment-failures",
-      "title": "Payment failures",
+      "title": "Many payments are failing",
       "folderUID": "__FOLDER_UID__",
       "ruleGroup": "shop-lab",
       "condition": "C",
@@ -14,7 +14,9 @@
       "execErrState": "Error",
       "labels": { "severity": "critical" },
       "annotations": {
-        "summary": "{{ printf \"%.0f\" $values.A.Value }} payments failed in the last 10 minutes.",
+        "summary": "In the last 10 minutes, {{ printf \"%.0f\" $values.A.Value }} payments failed: customers tried to pay but could not.",
+        "action": "Open the chart to see if it is still happening. If customers keep failing to pay, tell the tech team.",
+        "resolved": "Payments are going through normally again.",
         "__dashboardUid__": "shop-app",
         "__panelId__": "7"
       },
@@ -44,7 +46,7 @@
     },
     {
       "uid": "shop-http-5xx",
-      "title": "Shop 5xx error rate",
+      "title": "Customers are seeing errors",
       "folderUID": "__FOLDER_UID__",
       "ruleGroup": "shop-lab",
       "condition": "C",
@@ -53,7 +55,9 @@
       "execErrState": "Error",
       "labels": { "severity": "warning" },
       "annotations": {
-        "summary": "{{ $labels.service }}: {{ printf \"%.1f\" $values.A.Value }}% of requests are failing with 5xx.",
+        "summary": "{{ printf \"%.0f\" $values.A.Value }}% of visits to the {{ $labels.service }} part of the shop are ending in an error page.",
+        "action": "The shop may not be working for customers. Tell the tech team now.",
+        "resolved": "The shop is working normally again.",
         "__dashboardUid__": "shop-app",
         "__panelId__": "11"
       },
@@ -83,7 +87,7 @@
     },
     {
       "uid": "shop-memory-limit",
-      "title": "Container memory near its limit",
+      "title": "Part of the shop is running out of memory",
       "folderUID": "__FOLDER_UID__",
       "ruleGroup": "shop-lab",
       "condition": "C",
@@ -92,7 +96,9 @@
       "execErrState": "Error",
       "labels": { "severity": "warning" },
       "annotations": {
-        "summary": "{{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) uses {{ printf \"%.0f\" $values.A.Value }}% of its memory limit; at 100% it is OOMKilled.",
+        "summary": "{{ $labels.pod }} is using {{ printf \"%.0f\" $values.A.Value }}% of the memory it is allowed. At 100% it restarts, and customers may see errors for a moment.",
+        "action": "Tell the tech team. They may need to give it more memory.",
+        "resolved": "Memory use is back to normal.",
         "__dashboardUid__": "shop-infra",
         "__panelId__": "9"
       },

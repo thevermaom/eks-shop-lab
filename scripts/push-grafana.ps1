@@ -58,3 +58,12 @@ $rules = (Get-Content (Join-Path $folder 'alerts.json') -Raw -Encoding UTF8).Rep
 # X-Disable-Provenance: true = the rules stay editable in the Grafana UI.
 Send-Grafana PUT '/api/v1/provisioning/folder/shop-lab/rule-groups/shop-lab' $rules @{ 'X-Disable-Provenance' = 'true' } | Out-Null
 Write-Host "Alert rules -> $grafana/alerting/list" -ForegroundColor Green
+
+# 4. The Slack message template "shop" (plain-words alerts, monitoring/slack-message.tmpl).
+# (read as plain text: Get-Content would add hidden properties that ConvertTo-Json also sends)
+$template = [IO.File]::ReadAllText((Join-Path $folder 'slack-message.tmpl'))
+Send-Grafana PUT '/api/v1/provisioning/templates/shop' (@{ template = $template } | ConvertTo-Json) @{ 'X-Disable-Provenance' = 'true' } | Out-Null
+Write-Host 'Slack message template "shop" uploaded.' -ForegroundColor Green
+Write-Host 'Once only: Alerting -> Contact points -> shop-cart -> Edit -> Optional Slack settings:'
+Write-Host '   Title     = {{ template "shop.title" . }}'
+Write-Host '   Text Body = {{ template "shop.text" . }}'

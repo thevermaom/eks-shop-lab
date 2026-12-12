@@ -74,7 +74,8 @@ apps:
     # Linked to IAM role shop-lab-order (S3 + SQS send).
     serviceAccount: order
     http: true
-    secrets: [db-credentials, razorpay]
+    # slack = webhook for the "Payment received / failed" messages in #shop-cart.
+    secrets: [db-credentials, razorpay, slack]
   # The background worker (SQS → SNS).
   order-worker:
     # Same image as order, different command.
