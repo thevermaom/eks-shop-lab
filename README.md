@@ -217,6 +217,11 @@ $env:GRAFANA_SA_TOKEN = "glsa_..."            # Grafana service account token (r
 .\scripts\push-grafana.ps1                    # folder "Shop lab": both dashboards + the alert rules
 ```
 
+Open the dashboards (sign in to the Grafana Cloud stack first):
+
+- [Application dashboard](https://orangeelephant1089.grafana.net/d/shop-app/shop-lab-application)
+- [Infrastructure dashboard](https://orangeelephant1089.grafana.net/d/shop-infra/shop-lab-infrastructure)
+
 **Application dashboard**: orders today, payments succeeded today (**green**), payments failed today
 (**red**), success rate, revenue today, active users (last 15 min); payments over time (green/red bars),
 orders over time, requests per second, 5xx %; logs: payment events, errors, all shop logs with a search box.
