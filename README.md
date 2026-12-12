@@ -42,7 +42,7 @@ ALB (public subnets, HTTPS with ACM *.omverma.trade, HTTP→HTTPS redirect)
 | `helm/shop/` | The app chart: Deployments, ClusterIP Services, Ingress, ExternalSecrets, PDBs |
 | `helm/addons/` | Values for External Secrets, AWS Load Balancer Controller, ExternalDNS |
 | `.github/workflows/build-images.yml` | CI/CD: on every push to main, builds both images, pushes them to ECR, then `helm upgrade`s the cluster to the new tag (GitHub OIDC, no stored keys) |
-| `scripts/` | `local-test`, `set-secrets`, `install-addons`, `build-push`, `helm-values`, `demo` |
+| `scripts/` | `local-test`, `set-secrets`, `install-addons`, `build-push`, `demo` |
 | `docs/demo-logs/` | Output of the demo run |
 
 ## What each Kubernetes piece does here
@@ -146,21 +146,28 @@ characters of the commit SHA. To build on demand and wait for it:
 Re-running a commit that is already in ECR skips the build (ECR tags are immutable). Logs: the
 repo's Actions tab, or `gh run view --log-failed`.
 
-Until step 5 has installed the app once, the workflow's **deploy** job fails with `"shop" has no deployed releases`.
-That is expected: the first install has to come from your laptop, because it needs `values-aws.yaml`
-(account-specific, not in Git).
-
 ### 5. The app
 
+All chart settings, including the AWS endpoints and ARNs Terraform made, are in one committed file:
+[`helm/shop/values.yaml`](helm/shop/values.yaml). It has no secrets. After a fresh `terraform apply`,
+copy the new values from `terraform output` into its `aws:` block (each line names its output) and push.
+
+First install, once, from your laptop (cluster admin):
+
 ```powershell
-.\scripts\helm-values.ps1       # writes helm/shop/values-aws.yaml from terraform output
-helm upgrade --install shop helm/shop -n shop --create-namespace -f helm/shop/values-aws.yaml --set image.tag=<sha>
+helm upgrade --install shop helm/shop -n shop --create-namespace --set image.tag=<sha7>
 ```
 
-This first install is the only manual one. From then on, every push to `main` that changes `services/`
-or `db/` deploys itself: the workflow's deploy job runs `helm upgrade shop --reset-then-reuse-values
---set image.tag=<sha7> --wait --rollback-on-failure`. It reuses the values above and only changes the
-tag. If the new pods don't become Ready within 5 minutes, Helm rolls back to the previous revision.
+After that, every push to `main` that changes `services/` or `db/` deploys itself. The workflow runs:
+
+```bash
+helm upgrade shop helm/shop -n shop --set image.tag=<sha7> --wait --timeout 5m --rollback-on-failure
+```
+
+Both read the same `values.yaml`; only the image tag (7-character commit SHA, already in ECR) is passed
+on the command line. CI can't do the first install: its Kubernetes role (`edit`) can't create the
+namespace or the cluster-wide `ClusterSecretStore`. If new pods aren't Ready within 5 minutes, Helm
+rolls back to the previous revision.
 
 Checks:
 

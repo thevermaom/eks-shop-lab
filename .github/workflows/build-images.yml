@@ -85,14 +85,15 @@ jobs:                         # a workflow is made of jobs
       - name: Connect to the EKS cluster
         run: aws eks update-kubeconfig --name shop-lab --region "$AWS_REGION" 
 
-      # --reset-then-reuse-values  keep the settings from the first install, change only the image tag
+      # All settings come from helm/shop/values.yaml in this commit; only the image tag is set here.
+      # No --install: the first install is done from a laptop (this role can't create the namespace
+      # or the cluster-wide ClusterSecretStore).
       # --wait                     wait until the new pods are ready
       # --rollback-on-failure      if they never get ready, go back to the previous version
       - name: Deploy the new images
         run: |
-          # --set image.tag is the only thing that changes: the image tag, e.g. 4de35d3. Kubernetes sees the new tag and replaces the pods one by one.
+          # The image tag, e.g. 4de35d3. Kubernetes sees the new tag and replaces the pods one by one.
           helm upgrade shop helm/shop -n shop \
-            --reset-then-reuse-values \
             --set image.tag=${GITHUB_SHA::7} \
             --wait --timeout 5m \
             --rollback-on-failure

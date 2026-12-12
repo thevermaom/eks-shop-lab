@@ -1,9 +1,13 @@
-# Defaults for the shop chart. The templates read these as .Values.<name>, e.g. .Values.host.
-# AWS-specific values (endpoints, ARNs, image registry) come from values-aws.yaml, generated from
-# Terraform outputs by scripts/helm-values.ps1. It holds resource names and ARNs only (no secrets);
-# see values-aws.example.yaml for its shape.
+# The ONLY values file for the shop chart. The templates read these as .Values.<name>, e.g. .Values.host.
+# It holds hostnames and ARNs only, never secrets (passwords live in AWS Secrets Manager).
 #
-#   helm upgrade --install shop helm/shop -n shop --create-namespace -f helm/shop/values-aws.yaml --set image.tag=<git sha>
+# Deploy (the image tag is the 7-character git commit SHA):
+#   first time, from a laptop:  helm upgrade --install shop helm/shop -n shop --create-namespace --set image.tag=<sha7>
+#   after that, CI runs:        helm upgrade shop helm/shop -n shop --set image.tag=<sha7>
+#
+# After a terraform destroy + apply, the endpoints under `aws:` change. Refresh them from
+#   cd terraform; terraform output
+# (each line below names the output it comes from), commit, push.
 
 # The public web address the load balancer answers on.
 host: shop.omverma.trade
@@ -12,27 +16,27 @@ region: ap-south-1
 
 # Where the Docker images come from.
 image:
-  # <account>.dkr.ecr.ap-south-1.amazonaws.com   (filled in by values-aws.yaml)
-  registry: ""
+  # <account>.dkr.ecr.ap-south-1.amazonaws.com   (terraform output ecr_repositories, the part before "/")
+  registry: 430013478045.dkr.ecr.ap-south-1.amazonaws.com
   # Which image version to run: set to the git commit with --set image.tag=<sha>.
   tag: latest
 
-# Addresses of the AWS resources Terraform made. All filled in by values-aws.yaml.
+# Addresses of the AWS resources Terraform made (terraform output <name> in brackets).
 aws:
-  # RDS database hostname.
-  rdsHost: ""
-  # Secrets Manager secret RDS made for its master password.
-  rdsSecretArn: ""
-  # Redis hostname.
-  redisHost: ""
-  # SQS queue URL for order events.
-  sqsQueueUrl: ""
-  # SNS topic for order emails.
-  snsTopicArn: ""
-  # Private S3 bucket for order documents.
-  s3Bucket: ""
-  # Existing ACM certificate: omverma.trade + *.omverma.trade
-  certificateArn: ""
+  # RDS database hostname.                              [rds_host]
+  rdsHost: shop-lab-pg.c9c2w6ku4iwm.ap-south-1.rds.amazonaws.com
+  # Secrets Manager secret RDS made for its password.   [rds_secret_arn]  (changes on every new DB)
+  rdsSecretArn: "arn:aws:secretsmanager:ap-south-1:430013478045:secret:rds!db-3d37a2c8-79ac-472f-bf98-bb61a48b965f-Kkh8NF"
+  # Redis hostname.                                     [redis_host]
+  redisHost: master.shop-lab-redis.fp1pml.aps1.cache.amazonaws.com
+  # SQS queue URL for order events.                     [sqs_queue_url]
+  sqsQueueUrl: https://sqs.ap-south-1.amazonaws.com/430013478045/shop-lab-order-events
+  # SNS topic for order emails.                         [sns_topic_arn]
+  snsTopicArn: arn:aws:sns:ap-south-1:430013478045:shop-lab-order-notifications
+  # Private S3 bucket for order documents.              [s3_bucket]
+  s3Bucket: shop-lab-orders-430013478045
+  # ACM certificate: omverma.trade + *.omverma.trade    [certificate_arn]
+  certificateArn: arn:aws:acm:ap-south-1:430013478045:certificate/2fb14e48-69b6-4c21-a80e-10a498799419
 
 # Seconds a cart stays cached in Redis.
 cartTtlSeconds: 60

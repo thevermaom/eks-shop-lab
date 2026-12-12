@@ -46,7 +46,7 @@ output "node_security_group_id" {
   value       = module.eks.node_security_group_id
 }
 
-# ---- values the Helm chart needs (scripts/helm-values.ps1 turns these into helm/shop/values-aws.yaml) ----
+# ---- values the Helm chart needs (copy them into helm/shop/values.yaml under aws:) ----
 
 # Database hostname, e.g. shop-lab-pg.xxxx.ap-south-1.rds.amazonaws.com.
 output "rds_host" {

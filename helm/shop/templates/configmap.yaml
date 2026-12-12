@@ -1,7 +1,7 @@
 # Non-secret settings, shared by all three Deployments (envFrom). Secrets come separately from
 # the External Secrets-made Secrets db-credentials and razorpay.
 # A ConfigMap is a set of key = value settings; every key becomes an environment variable in the pods.
-# The parts in double curly braces are filled in by Helm from values.yaml / values-aws.yaml.
+# The parts in double curly braces are filled in by Helm from values.yaml.
 # "quote" wraps the value in "".
 
 # Kubernetes API version and object type.
@@ -14,7 +14,7 @@ data:
   # AWS region for the AWS SDK.
   AWS_REGION: {{ .Values.region | quote }}
   # Database hostname. "required" stops the install with this message if the value is empty.
-  DB_HOST: {{ required "aws.rdsHost is required (values-aws.yaml)" .Values.aws.rdsHost | quote }}
+  DB_HOST: {{ required "aws.rdsHost is required (values.yaml)" .Values.aws.rdsHost | quote }}
   # PostgreSQL's port.
   DB_PORT: "5432"
   # Database name.
